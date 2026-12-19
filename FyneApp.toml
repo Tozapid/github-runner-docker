@@ -1,0 +1,11 @@
+[Details]
+Icon = "Icon.png"
+Name = "GitHub Runner Docker"
+ID = "com.tozapid.githubrunnerdocker"
+Version = "0.0.0"
+Build = 1
+
+[LinuxAndBSD]
+GenericName = "GitHub Actions runners"
+Categories = ["Development"]
+Comment = "Runs GitHub Actions runners in containers"

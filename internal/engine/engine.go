@@ -1,0 +1,247 @@
+// Package engine runs containers through a Docker-compatible CLI:
+// docker, podman or nerdctl.
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tozapid/github-runner-docker/internal/i18n"
+)
+
+const (
+	labelManaged = "com.tozapid.github-runner-docker"
+	labelTarget  = labelManaged + ".target"
+	labelID      = labelManaged + ".runner-id"
+	labelCreated = labelManaged + ".created"
+)
+
+// Spec describes a runner container.
+type Spec struct {
+	Name         string
+	Target       string
+	RunnerID     int64
+	JITConfig    string
+	Image        string
+	CPUs         string
+	Memory       string
+	DockerSocket bool
+}
+
+// Container is a runner container made by this application. All data needed to
+// manage it is in its labels, so it survives a restart of the application.
+type Container struct {
+	ID       string
+	Name     string
+	Target   string
+	RunnerID int64
+	Created  time.Time
+	Running  bool
+	ExitCode int
+}
+
+type CLI struct {
+	Name string
+	path string
+}
+
+// FindTool looks in PATH and in usual install locations: applications started
+// from Finder or a desktop menu get a minimal PATH.
+func FindTool(name string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	home, _ := os.UserHomeDir()
+	dirs := []string{
+		"/opt/homebrew/bin", "/usr/local/bin", "/opt/podman/bin",
+		"/Applications/Docker.app/Contents/Resources/bin",
+		filepath.Join(home, ".docker/bin"), filepath.Join(home, ".orbstack/bin"),
+		filepath.Join(home, ".rd/bin"), filepath.Join(home, ".local/bin"),
+	}
+	if runtime.GOOS == "windows" {
+		pf := os.Getenv("ProgramFiles")
+		dirs = []string{
+			filepath.Join(pf, "Docker", "Docker", "resources", "bin"),
+			filepath.Join(pf, "RedHat", "Podman"),
+			filepath.Join(pf, "GitHub CLI"),
+		}
+	}
+	for _, d := range dirs {
+		if p, err := exec.LookPath(filepath.Join(d, name)); err == nil {
+			return p, nil
+		}
+	}
+	return "", i18n.Errorf("%s not found", name)
+}
+
+// Detect returns the requested engine, or the first one that responds if name
+// is "auto".
+func Detect(ctx context.Context, name string) (*CLI, error) {
+	names := []string{name}
+	if name == "auto" || name == "" {
+		names = []string{"docker", "podman", "nerdctl"}
+	}
+	var errs []error
+	for _, n := range names {
+		p, err := FindTool(n)
+		if err == nil {
+			c := &CLI{Name: n, path: p}
+			if err = c.Ping(ctx); err == nil {
+				return c, nil
+			}
+		}
+		errs = append(errs, err)
+	}
+	return nil, i18n.Errorf("the container engine is not available: %w", errors.Join(errs...))
+}
+
+// Command prepares a CLI call that can find credential helpers next to the tool.
+func Command(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = append(os.Environ(), "PATH="+os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Dir(path))
+	cmd.WaitDelay = 2 * time.Second
+	hideWindow(cmd)
+	return cmd
+}
+
+func (c *CLI) run(ctx context.Context, timeout time.Duration, env []string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := Command(ctx, c.path, args...)
+	cmd.Env = append(cmd.Env, env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
+			msg = msg[i+1:]
+		}
+		return stdout.String(), fmt.Errorf("%s %s: %w: %s", c.Name, args[0], err, msg)
+	}
+	return stdout.String(), nil
+}
+
+func (c *CLI) Ping(ctx context.Context) error {
+	_, err := c.run(ctx, 15*time.Second, nil, "ps", "-q")
+	return err
+}
+
+func (c *CLI) Pull(ctx context.Context, image string) error {
+	_, err := c.run(ctx, 30*time.Minute, nil, "pull", "-q", image)
+	return err
+}
+
+func (c *CLI) HasImage(ctx context.Context, image string) bool {
+	_, err := c.run(ctx, 15*time.Second, nil, "image", "inspect", image)
+	return err == nil
+}
+
+const jitEnv = "ACTIONS_RUNNER_INPUT_JITCONFIG"
+
+// runArgs passes the JIT config by variable name only: it is a credential and
+// must not be visible in the process list.
+func runArgs(s Spec, now time.Time) []string {
+	a := []string{
+		"run", "-d", "--name", s.Name,
+		"--label", labelManaged + "=1",
+		"--label", labelTarget + "=" + s.Target,
+		"--label", labelID + "=" + strconv.FormatInt(s.RunnerID, 10),
+		"--label", labelCreated + "=" + strconv.FormatInt(now.Unix(), 10),
+		"-e", jitEnv,
+	}
+	if s.CPUs != "" {
+		a = append(a, "--cpus", s.CPUs)
+	}
+	if s.Memory != "" {
+		a = append(a, "--memory", s.Memory)
+	}
+	if s.DockerSocket {
+		a = append(a, "-v", "/var/run/docker.sock:/var/run/docker.sock", "--group-add", socketGroup())
+	}
+	return append(a, s.Image, "/home/runner/run.sh")
+}
+
+func (c *CLI) Run(ctx context.Context, s Spec) error {
+	if s.DockerSocket && c.Name != "docker" {
+		return errors.New(i18n.T("Docker access for jobs is supported only with the docker engine"))
+	}
+	_, err := c.run(ctx, 2*time.Minute, []string{jitEnv + "=" + s.JITConfig}, runArgs(s, time.Now())...)
+	return err
+}
+
+func (c *CLI) List(ctx context.Context) ([]Container, error) {
+	out, err := c.run(ctx, 30*time.Second, nil, "ps", "-aq", "--filter", "label="+labelManaged+"=1")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(out)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	// A container may vanish between the two calls. The CLI then fails but
+	// still prints the others.
+	out, err = c.run(ctx, 30*time.Second, nil, append([]string{"inspect"}, ids...)...)
+	list, perr := parseInspect([]byte(out))
+	if perr != nil {
+		return nil, errors.Join(err, perr)
+	}
+	if err != nil && ctx.Err() != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func parseInspect(b []byte) ([]Container, error) {
+	var raw []struct {
+		ID    string `json:"Id"`
+		Name  string
+		State struct {
+			Running  bool
+			Status   string
+			ExitCode int
+		}
+		Config struct{ Labels map[string]string }
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("parse inspect output: %w", err)
+	}
+	var list []Container
+	for _, r := range raw {
+		l := r.Config.Labels
+		id, _ := strconv.ParseInt(l[labelID], 10, 64)
+		created, _ := strconv.ParseInt(l[labelCreated], 10, 64)
+		list = append(list, Container{
+			ID: r.ID, Name: strings.TrimPrefix(r.Name, "/"), Target: l[labelTarget],
+			RunnerID: id, Created: time.Unix(created, 0), ExitCode: r.State.ExitCode,
+			Running: r.State.Running || r.State.Status == "created" || r.State.Status == "paused",
+		})
+	}
+	return list, nil
+}
+
+// Logs returns the last lines of the container output.
+func (c *CLI) Logs(ctx context.Context, id string, lines int) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	b, err := Command(ctx, c.path, "logs", "--tail", strconv.Itoa(lines), id).CombinedOutput()
+	return strings.TrimSpace(string(b)), err
+}
+
+func (c *CLI) Remove(ctx context.Context, id string) error {
+	// -v also removes anonymous volumes, otherwise they pile up.
+	_, err := c.run(ctx, time.Minute, nil, "rm", "-f", "-v", id)
+	return err
+}

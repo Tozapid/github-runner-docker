@@ -1,0 +1,33 @@
+version: "2"
+
+linters:
+  # In addition to the standard set: errcheck, govet, ineffassign, staticcheck, unused.
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - nolintlint
+    - unconvert
+    - unparam
+  settings:
+    gosec:
+      excludes:
+        - G104 # the same as errcheck
+        - G204 # running the container engine and gh is the purpose of the app
+        - G304 # the paths are those of the app's own settings and log
+  exclusions:
+    presets:
+      - std-error-handling # unchecked Close, Fprint and the like
+    rules:
+      - path: _test\.go
+        linters: [errcheck, gosec]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/tozapid/github-runner-docker

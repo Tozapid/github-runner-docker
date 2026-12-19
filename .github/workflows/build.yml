@@ -1,0 +1,178 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc pkg-config libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+      - name: Go
+        uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.16.0
+      - name: Go modules
+        if: ${{ !cancelled() }}
+        run: go mod tidy -diff
+      - name: Shell scripts
+        if: ${{ !cancelled() }}
+        run: shellcheck packaging/*.sh
+      - name: Workflows
+        if: ${{ !cancelled() }}
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  # Separate from lint: a newly published vulnerability must not block a release.
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc pkg-config libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-universal, os: macos-latest, target: darwin }
+          - { name: windows-amd64, os: windows-latest, target: windows }
+          - { name: linux-amd64, os: ubuntu-24.04, target: linux }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, target: linux }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux libraries
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc pkg-config libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+
+      - name: Check
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Package
+        env:
+          NAME: ${{ matrix.name }}
+          TARGET: ${{ matrix.target }}
+          # Optional repository variable, enables "sign in with GitHub" out of the box.
+          CLIENT_ID: ${{ vars.OAUTH_CLIENT_ID }}
+        run: |
+          go install fyne.io/tools/cmd/fyne@v1.7.5
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="$GITHUB_REF_NAME"
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          # The package version must be numeric: v1.2.3-rc.1 becomes 1.2.3.
+          number="0.0.0"
+          if [[ "$version" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then number="${BASH_REMATCH[1]}"; fi
+
+          jq -n --arg v "$version" --arg c "$CLIENT_ID" '{version: $v, client_id: $c}' > build.json
+          "$(go env GOPATH)/bin/fyne" package --target "$TARGET" --release \
+            --app-version "$number" --app-build "$GITHUB_RUN_NUMBER"
+
+          mkdir -p dist
+          out="dist/github-runner-docker-$version-$NAME"
+          case "$TARGET" in
+            darwin)
+              app="GitHub Runner Docker.app"
+              codesign --force --deep --sign - "$app"
+              codesign --verify --deep --strict "$app"
+              test "$("$app/Contents/MacOS/github-runner-docker" --version)" = "$version"
+              ditto -c -k --keepParent "$app" "$out.zip"
+              ;;
+            windows) 7z a "$out.zip" ./*.exe ;;
+            linux) mv ./*.tar.xz "$out.tar.xz" ;;
+          esac
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A pre-release may have no section of its own in the changelog.
+          notes=(--generate-notes)
+          if packaging/release-notes.sh "${GITHUB_REF_NAME#v}" > notes.md; then
+            notes=(--notes-file "$PWD/notes.md")
+          elif [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            echo "::error::CHANGELOG.md has no section [${GITHUB_REF_NAME#v}]"
+            exit 1
+          fi
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag "${notes[@]}" "${flags[@]}" -- *
+
+      - name: Update the Homebrew cask
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          sha="$(sha256sum "dist/github-runner-docker-$GITHUB_REF_NAME-macos-universal.zip" | cut -d' ' -f1)"
+          packaging/cask.sh "${GITHUB_REF_NAME#v}" "$sha" > cask.rb
+          git fetch origin "$DEFAULT_BRANCH"
+          git switch --force-create "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+          mkdir -p Casks
+          mv cask.rb Casks/github-runner-docker.rb
+          git add Casks/github-runner-docker.rb
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update Homebrew cask to $GITHUB_REF_NAME"
+          git push origin "$DEFAULT_BRANCH"
