@@ -143,18 +143,6 @@ The workflow builds the archives, creates the tag and the release, and updates t
 
 Set the repository variable `OAUTH_CLIENT_ID` to let users sign in with GitHub without entering a Client ID.
 
-### Signing for macOS
-
-Without a certificate the application is signed ad hoc. To have it signed and notarized, join the Apple Developer Program and set these repository secrets:
-
-| Secret | Value |
-| --- | --- |
-| `MACOS_CERTIFICATE` | Developer ID Application certificate with its key, `.p12` in Base64 |
-| `MACOS_CERTIFICATE_PASSWORD` | Password of the `.p12` file |
-| `APPLE_ID` | Apple account |
-| `APPLE_TEAM_ID` | Team ID |
-| `APPLE_APP_PASSWORD` | App-specific password of the account |
-
 ## License
 
 [MIT](LICENSE). The interface font is [Inter](https://rsms.me/inter/), licensed under the SIL OFL 1.1 (`internal/ui/fonts/Inter-LICENSE.txt`).
