@@ -72,3 +72,19 @@ func TestValidateRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestImages(t *testing.T) {
+	c := Default()
+	c.Targets = []Target{{Name: "o/r", Warm: 1, Image: " node:24 "}}
+	c.Normalize()
+	if err := c.Validate(); err != nil || c.Targets[0].Image != "node:24" {
+		t.Fatal(err, c.Targets[0].Image)
+	}
+	file := filepath.Join(t.TempDir(), "my images", "Dockerfile")
+	for image, ok := range map[string]bool{file: true, "a b": false, "-v": false, "./Dockerfile x": false} {
+		c.Targets[0].Image = image
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("%q: %v", image, err)
+		}
+	}
+}

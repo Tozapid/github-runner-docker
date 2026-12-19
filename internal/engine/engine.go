@@ -24,6 +24,8 @@ const (
 	labelTarget  = labelManaged + ".target"
 	labelID      = labelManaged + ".runner-id"
 	labelCreated = labelManaged + ".created"
+	labelSlot    = labelManaged + ".cache-slot"
+	labelCache   = labelManaged + ".cache"
 )
 
 // Spec describes a runner container.
@@ -36,6 +38,7 @@ type Spec struct {
 	CPUs         string
 	Memory       string
 	DockerSocket bool
+	CacheSlot    int // number of the cache volume of the target, 0 for none
 }
 
 // Container is a runner container made by this application. All data needed to
@@ -48,6 +51,8 @@ type Container struct {
 	Created  time.Time
 	Running  bool
 	ExitCode int
+	// CacheSlot is the cache volume in use, 0 for none.
+	CacheSlot int
 }
 
 type CLI struct {
@@ -171,12 +176,23 @@ func runArgs(s Spec, now time.Time) []string {
 	if s.DockerSocket {
 		a = append(a, "-v", "/var/run/docker.sock:/var/run/docker.sock", "--group-add", socketGroup())
 	}
+	if s.CacheSlot > 0 {
+		a = append(a, "--label", labelSlot+"="+strconv.Itoa(s.CacheSlot), "-v", cacheVolume(s.Target, s.CacheSlot)+":"+cacheDir)
+		for _, e := range cacheEnv {
+			a = append(a, "-e", e)
+		}
+	}
 	return append(a, s.Image, "/home/runner/run.sh")
 }
 
 func (c *CLI) Run(ctx context.Context, s Spec) error {
 	if s.DockerSocket && c.Name != "docker" {
 		return errors.New(i18n.T("Docker access for jobs is supported only with the docker engine"))
+	}
+	if s.CacheSlot > 0 {
+		if err := c.prepareCache(ctx, s); err != nil {
+			return err
+		}
 	}
 	_, err := c.run(ctx, 2*time.Minute, []string{jitEnv + "=" + s.JITConfig}, runArgs(s, time.Now())...)
 	return err
@@ -223,9 +239,10 @@ func parseInspect(b []byte) ([]Container, error) {
 		l := r.Config.Labels
 		id, _ := strconv.ParseInt(l[labelID], 10, 64)
 		created, _ := strconv.ParseInt(l[labelCreated], 10, 64)
+		slot, _ := strconv.Atoi(l[labelSlot])
 		list = append(list, Container{
 			ID: r.ID, Name: strings.TrimPrefix(r.Name, "/"), Target: l[labelTarget],
-			RunnerID: id, Created: time.Unix(created, 0), ExitCode: r.State.ExitCode,
+			RunnerID: id, Created: time.Unix(created, 0), ExitCode: r.State.ExitCode, CacheSlot: slot,
 			Running: r.State.Running || r.State.Status == "created" || r.State.Status == "paused",
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/tozapid/github-runner-docker/internal/github"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
 	"github.com/tozapid/github-runner-docker/internal/manager"
+	"github.com/tozapid/github-runner-docker/internal/stats"
 	"github.com/tozapid/github-runner-docker/internal/update"
 )
 
@@ -52,6 +54,13 @@ func TestTabs(t *testing.T) {
 	u.cfg.Targets = []config.Target{{Name: "me/app", Warm: 1, Cold: 3, Labels: []string{"gpu"}}, {Name: config.AllRepos, Cold: 4}}
 	u.app = test.NewApp()
 	u.app.Settings().SetTheme(testTheme{variant: theme.VariantLight})
+	u.stats, _ = stats.Open(filepath.Join(t.TempDir(), "stats.json"))
+	for i := range 200 {
+		end := time.Now().AddDate(0, 0, -(i*i)%30)
+		if err := u.stats.Add(stats.Job{Failed: i%9 == 0, Created: end.Add(-5 * time.Minute), Started: end.Add(-4 * time.Minute), Finished: end}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	u.mgr = manager.New(u.cfg, func(context.Context, string) (manager.Engine, error) { return nil, errors.New("none") },
 		func(manager.Snapshot) {}, func(manager.Event) {})
 	u.build()
@@ -137,5 +146,108 @@ func TestStatusLine(t *testing.T) {
 	s := manager.Snapshot{SignedIn: true, Targets: []manager.Target{{Name: "a/b", Idle: 1, Queued: 2}}}
 	if got := statusLine(s); got != "Paused · Ready: 1 · Busy: 0 · Queued jobs: 2" {
 		t.Fatal(got)
+	}
+}
+
+func TestLogExcerpt(t *testing.T) {
+	log := "\ufeff2026-05-01T10:00:00.1234567Z ##[group]Run make\r\n" +
+		"2026-05-01T10:00:01.1234567Z \x1b[31mred\x1b[0m\r\n" +
+		"2026-05-01T10:00:02.1234567Z ##[error]Process completed with exit code 1.\r\n" +
+		"2026-05-01T10:00:03.1234567Z Cleaning up\r\n"
+	if got := logExcerpt(log); got != "Run make\nred\n✗ Process completed with exit code 1." {
+		t.Fatalf("%q", got)
+	}
+	if got := logExcerpt(strings.Repeat("x\n", 1000) + "end"); strings.Count(got, "\n") != shownLines-1 || !strings.HasSuffix(got, "end") {
+		t.Fatal("not the last lines")
+	}
+	if logExcerpt("") != "" {
+		t.Fatal("empty")
+	}
+}
+
+func TestRunControl(t *testing.T) {
+	u := &UI{cfg: config.Default(), app: test.NewApp()}
+	u.mgr = manager.New(u.cfg, nil, func(manager.Snapshot) {}, func(manager.Event) {})
+	u.build()
+	for want, r := range map[string]github.Run{
+		"Cancel run":    {Status: "in_progress"},
+		"Re-run failed": {Status: "completed", Conclusion: "failure"},
+		"Re-run":        {Status: "completed", Conclusion: "success"},
+	} {
+		u.runs.setControl(&r)
+		if u.runs.again.Text != want || !u.runs.again.Visible() {
+			t.Errorf("%+v: %q", r, u.runs.again.Text)
+		}
+	}
+}
+
+func TestAbout(t *testing.T) {
+	u := &UI{app: test.NewApp(), version: "v1.0.0", icon: theme.ComputerIcon()}
+	u.showAbout()
+	first := u.about
+	u.showAbout()
+	if first == nil || u.about != first {
+		t.Fatal("a second window is open")
+	}
+	first.Close()
+	if u.about != nil {
+		t.Fatal("cannot be opened again")
+	}
+	if got := link("x", repoURL).URL.String(); got != repoURL {
+		t.Fatal(got)
+	}
+}
+
+func TestImageEdit(t *testing.T) {
+	u := &UI{app: test.NewApp(), cfgPath: filepath.Join(t.TempDir(), "config.json")}
+	value := func(e *imageEdit) (string, map[string]string, error) {
+		files := map[string]string{}
+		v, err := e.value("Me/App", files)
+		return v, files, err
+	}
+	e := newImageEdit(u, "", true)
+	if v, _, err := value(e); v != "" || err != nil || e.summary() != "Common image" {
+		t.Fatal(v, err)
+	}
+	e.choice.SetSelected("Ready image")
+	if v, _, err := value(e); v != config.DefaultImage || err != nil || shorten(e.summary()) != "actions-runner:…" {
+		t.Fatal(v, err, shorten(e.summary()))
+	}
+	e.choice.SetSelected("Dockerfile on disk")
+	if _, _, err := value(e); err == nil {
+		t.Fatal("no file is chosen")
+	}
+	e.choice.SetSelected("Write a Dockerfile")
+	path, files, err := value(e)
+	if err != nil || !config.IsDockerfile(path) || files[path] != dockerfileTemplate || path != u.dockerfilePath("me/app") {
+		t.Fatal(path, files, err)
+	}
+	// Names that look the same in a path must not share a file.
+	if u.dockerfilePath("a/b") == u.dockerfilePath("a-b") || !strings.HasPrefix(u.dockerfilePath(config.AllRepos), u.imagesDir()) {
+		t.Fatal(u.dockerfilePath("a/b"), u.dockerfilePath(config.AllRepos))
+	}
+	if err := writeDockerfile(path, files[path]); err != nil {
+		t.Fatal(err)
+	}
+	if e = newImageEdit(u, path, true); e.mode != imageText || e.text.Text != dockerfileTemplate {
+		t.Fatal(e.mode, e.text.Text)
+	}
+	e.text.SetText("RUN true")
+	if _, _, err := value(e); err == nil {
+		t.Fatal("no FROM")
+	}
+
+	// A file of the user is the start for an own text, and is never changed.
+	other := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(other, []byte("FROM node:24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e = newImageEdit(u, other, false)
+	if v, files, err := value(e); v != other || len(files) != 0 || err != nil {
+		t.Fatal(v, files, err)
+	}
+	e.choice.SetSelected("Write a Dockerfile")
+	if v, files, _ := value(e); v == other || files[v] != "FROM node:24\n" {
+		t.Fatal(v, files)
 	}
 }

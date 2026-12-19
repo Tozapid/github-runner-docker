@@ -83,6 +83,8 @@ jobs:
           - { name: linux-amd64, os: ubuntu-24.04, target: linux }
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: linux }
     runs-on: ${{ matrix.os }}
+    outputs:
+      notarized: ${{ steps.sign.outputs.notarized }} # set by the macOS job only
     defaults:
       run:
         shell: bash
@@ -105,9 +107,12 @@ jobs:
           go vet ./...
           go test ./...
 
+      - name: Test with Docker
+        if: matrix.target == 'linux'
+        run: ENGINE_TEST=docker go test -run Real ./internal/engine
+
       - name: Package
         env:
-          NAME: ${{ matrix.name }}
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.version.outputs.version }}
           # Optional repository variable, enables "sign in with GitHub" out of the box.
@@ -123,12 +128,30 @@ jobs:
           "$(go env GOPATH)/bin/fyne" package --target "$TARGET" --release \
             --app-version "$number" --app-build "$GITHUB_RUN_NUMBER"
 
+      - name: Sign
+        id: sign
+        if: matrix.target == 'darwin'
+        env:
+          # Optional secrets, see README.md. Without them the signature is ad hoc.
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: packaging/sign-macos.sh "GitHub Runner Docker.app"
+
+      - name: Archive
+        env:
+          NAME: ${{ matrix.name }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          version="$VERSION"
           mkdir -p dist
           out="dist/github-runner-docker-$version-$NAME"
           case "$TARGET" in
             darwin)
               app="GitHub Runner Docker.app"
-              codesign --force --deep --sign - "$app"
               codesign --verify --deep --strict "$app"
               test "$("$app/Contents/MacOS/github-runner-docker" --version)" = "$version"
               ditto -c -k --keepParent "$app" "$out.zip"
@@ -177,6 +200,8 @@ jobs:
             --notes-file "$RUNNER_TEMP/release-notes.md" -- *
 
       - name: Update the Homebrew cask
+        env:
+          NOTARIZED: ${{ needs.build.outputs.notarized }}
         run: |
           latest="$(gh release view --json tagName --jq .tagName)"
           if [[ "$latest" != "$VERSION" ]]; then
@@ -184,7 +209,7 @@ jobs:
             exit 0
           fi
           sha="$(sha256sum "dist/github-runner-docker-$VERSION-macos-universal.zip" | cut -d' ' -f1)"
-          packaging/cask.sh "${VERSION#v}" "$sha" > cask.rb
+          packaging/cask.sh "${VERSION#v}" "$sha" "$NOTARIZED" > cask.rb
           git fetch origin main
           git switch --force-create main origin/main
           mkdir -p Casks

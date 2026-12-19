@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 
+	"github.com/tozapid/github-runner-docker/internal/autostart"
 	"github.com/tozapid/github-runner-docker/internal/ui"
 )
 
@@ -16,6 +18,9 @@ import (
 //
 //go:embed build.json
 var buildJSON []byte
+
+//go:embed Icon.png
+var icon []byte
 
 func main() {
 	var b struct {
@@ -30,7 +35,8 @@ func main() {
 		fmt.Println(b.Version)
 		return
 	}
-	if err := ui.Run(b.Version, b.ClientID); err != nil {
+	hidden := slices.Contains(os.Args[1:], autostart.HiddenFlag)
+	if err := ui.Run(b.Version, b.ClientID, icon, hidden); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

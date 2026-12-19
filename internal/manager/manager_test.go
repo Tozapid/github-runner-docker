@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/tozapid/github-runner-docker/internal/config"
 	"github.com/tozapid/github-runner-docker/internal/engine"
 	"github.com/tozapid/github-runner-docker/internal/github"
+	"github.com/tozapid/github-runner-docker/internal/stats"
 )
 
 func TestPlan(t *testing.T) {
@@ -78,6 +81,9 @@ type fake struct {
 	scanned    map[string]int
 	logs       string
 	reposErr   error
+	noImage    bool
+	builds     chan bool // receives "full"; the build ends when it is read
+	specs      []engine.Spec
 }
 
 func (f *fake) Runners(context.Context, string) (l []github.Runner, _ error) {
@@ -122,14 +128,26 @@ func (f *fake) Jobs(_ context.Context, repo string, _ int64) ([]github.Job, erro
 }
 func (f *fake) Logs(context.Context, string, int) (string, error) { return f.logs, nil }
 func (f *fake) Pull(context.Context, string) error                { return nil }
-func (f *fake) HasImage(context.Context, string) bool             { return true }
+func (f *fake) HasImage(context.Context, string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.noImage
+}
+func (f *fake) Build(_ context.Context, _ string, full bool) error {
+	f.builds <- full
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noImage = false
+	return nil
+}
 func (f *fake) Run(_ context.Context, s engine.Spec) error {
 	if f.runErr != nil {
 		return f.runErr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.containers[s.Name] = &engine.Container{ID: s.Name, Name: s.Name, Target: s.Target, RunnerID: s.RunnerID, Created: time.Now(), Running: true}
+	f.containers[s.Name] = &engine.Container{ID: s.Name, Name: s.Name, Target: s.Target, RunnerID: s.RunnerID, Created: time.Now(), Running: true, CacheSlot: s.CacheSlot}
+	f.specs = append(f.specs, s)
 	return nil
 }
 func (f *fake) List(context.Context) (l []engine.Container, _ error) {
@@ -366,5 +384,120 @@ func TestRunNotification(t *testing.T) {
 	m.tick(context.Background())
 	if len(*events) != 1 || !(*events)[0].Notify || !(*events)[0].Error {
 		t.Fatal(fmt.Sprint(*events))
+	}
+}
+
+func TestOwnImageIsBuilt(t *testing.T) {
+	ctx := context.Background()
+	f, m, _ := setup(0, 0)
+	f.noImage, f.builds = true, make(chan bool)
+	file := filepath.Join(t.TempDir(), "Dockerfile")
+	m.cfg.Targets[0].Image, m.cfg.Targets[0].Warm = file, 1
+	wait := func() {
+		t.Helper()
+		select {
+		case <-m.wake:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no check after the build")
+		}
+	}
+	for range 2 { // other work goes on during the build
+		m.tick(ctx)
+		if len(f.containers) != 0 || m.snap.Activity == "" || m.snap.Targets[0].Err != "" {
+			t.Fatalf("%+v", m.snap)
+		}
+	}
+	if <-f.builds {
+		t.Fatal("the first build needs no --no-cache")
+	}
+	wait()
+	m.tick(ctx)
+	if len(f.specs) != 1 || f.specs[0].Image != engine.BuiltImage(file) || m.snap.Activity != "" {
+		t.Fatalf("%+v %+v", f.specs, m.snap)
+	}
+	m.UpdateImages()
+	wait()
+	m.tick(ctx)
+	if !<-f.builds {
+		t.Fatal("not from scratch")
+	}
+	wait()
+	m.tick(ctx)
+	if m.snap.Activity != "" {
+		t.Fatal("built again without a reason")
+	}
+	if err := os.WriteFile(file, []byte("FROM other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.tick(ctx)
+	if <-f.builds {
+		t.Fatal("from scratch after an edit")
+	}
+	wait()
+}
+
+func TestCacheSlots(t *testing.T) {
+	ctx := context.Background()
+	f, m, _ := setup(2, 1)
+	m.cfg.Cache = true
+	m.tick(ctx)
+	used := map[int]string{}
+	for _, c := range f.containers {
+		used[c.CacheSlot] = c.Name
+	}
+	if len(used) != 2 || used[1] == "" || used[2] == "" {
+		t.Fatal(used)
+	}
+	// The volume of a finished runner goes to the next one.
+	f.containers[used[1]].Running = false
+	f.logs = "2026-05-01 10:00:00Z: Running job: build\n2026-05-01 10:01:30Z: Job build completed with result: Failed"
+	var got []stats.Job
+	m.OnJob = func(j stats.Job) { got = append(got, j) }
+	m.tick(ctx)
+	if n := len(f.specs); n != 3 || f.specs[2].CacheSlot != 1 {
+		t.Fatalf("%+v", f.specs)
+	}
+	if len(got) != 1 || !got[0].Failed || got[0].Finished.Sub(got[0].Started) != 90*time.Second {
+		t.Fatalf("%+v", got)
+	}
+}
+
+type fakePower struct{ battery, awake bool }
+
+func (p *fakePower) OnBattery() bool         { return p.battery }
+func (p *fakePower) KeepAwake(on bool) error { p.awake = on; return nil }
+
+func TestPower(t *testing.T) {
+	ctx := context.Background()
+	f, m, events := setup(1, 0)
+	p := &fakePower{battery: true}
+	m.Power, m.cfg.PauseOnBattery = p, true
+	for range 2 {
+		m.tick(ctx)
+	}
+	if len(f.containers) != 0 || !m.snap.Battery || !m.snap.Enabled || len(*events) != 1 {
+		t.Fatalf("%+v %v", m.snap, *events)
+	}
+	p.battery = false
+	m.tick(ctx)
+	c, r := f.any()
+	if c == nil || m.snap.Battery || p.awake {
+		t.Fatal("not started on mains, or awake without a job")
+	}
+	r.Busy = true
+	m.tick(ctx)
+	if !p.awake {
+		t.Fatal("may sleep during a job")
+	}
+	// The job goes on when the cable is unplugged.
+	p.battery = true
+	m.tick(ctx)
+	if !p.awake || len(f.containers) != 1 {
+		t.Fatal(p.awake, len(f.containers))
+	}
+	delete(f.containers, c.Name)
+	m.tick(ctx)
+	if p.awake {
+		t.Fatal("still awake")
 	}
 }

@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.2.0
+
+### Added
+
+- Own images: choose a Dockerfile in the file dialog of the system or write one in the settings. The application builds it, builds it again after a change, and once a day with the newest runner.
+- A separate image for each repository or organization.
+- Cache between jobs of one repository for Terraform, npm, pip, Go and the setup actions. Off by default.
+- Log of a finished job with the reason of a failure, and buttons to re-run or cancel a workflow run.
+- Statistics of jobs for the last 30 days.
+- Opening at login, with the status bar icon only.
+- The computer stays awake while jobs are running. Optionally, no runners are started on battery.
+- Signing and notarization of the macOS application, when the certificate is configured in CI.
+- About window with a link to the repository.
+- MIT license.
+
+### Changed
+
+- Images are pulled and built in the background, so runners are served meanwhile.
+- New application and status bar icons in the style of a workflow graph.
+
 ## v0.1.0
 
 ### Added

@@ -197,6 +197,7 @@ type runsTab struct {
 	jobList  *widget.List
 	title    *widget.Label
 	open     *widget.Button
+	again    *widget.Button // re-run or cancel
 	runs     []github.Run
 	jobs     []github.Job
 	selected int64
@@ -239,8 +240,14 @@ func newRunsTab(u *UI) *runsTab {
 		})
 	t.jobList.OnSelected = func(i widget.ListItemID) {
 		t.jobList.Unselect(i)
-		if i < len(t.jobs) {
-			u.open(t.jobs[i].URL)
+		if i >= len(t.jobs) {
+			return
+		}
+		// GitHub has the log only after the end of the job.
+		if j, r := t.jobs[i], t.current(); j.Status == "completed" && j.Conclusion != "skipped" && r != nil {
+			u.showLog(r.Repo, j)
+		} else {
+			u.open(j.URL)
 		}
 	}
 	t.open = widget.NewButtonWithIcon(i18n.T("On GitHub"), theme.MailForwardIcon(), func() {
@@ -248,11 +255,13 @@ func newRunsTab(u *UI) *runsTab {
 			u.open(r.URL)
 		}
 	})
+	t.again = widget.NewButton("", t.control)
+	t.again.Hide()
 	t.open.Disable()
 	t.list.HideSeparators, t.jobList.HideSeparators = true, true
 	t.title.TextStyle.Bold = true
 	split := container.NewHSplit(card(t.list),
-		card(container.NewBorder(container.NewBorder(nil, nil, nil, t.open, t.title), nil, nil, nil, t.jobList)))
+		card(container.NewBorder(container.NewBorder(nil, nil, nil, container.NewHBox(t.again, t.open), t.title), nil, nil, nil, t.jobList)))
 	split.Offset = 0.56
 	t.root = split
 	return t
@@ -289,6 +298,7 @@ func (t *runsTab) set(runs []github.Run) {
 	t.list.UnselectAll()
 	t.title.SetText(i18n.T("Select a workflow run"))
 	t.open.Disable()
+	t.again.Hide()
 	t.jobList.Refresh()
 }
 
@@ -299,6 +309,7 @@ func (t *runsTab) loadJobs() {
 	}
 	t.title.SetText(fmt.Sprintf("%s #%d", r.Name, r.Number))
 	t.open.Enable()
+	t.setControl(r)
 	id, repo := r.ID, r.Repo
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

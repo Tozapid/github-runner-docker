@@ -189,7 +189,7 @@ func (m *Manager) reconcileOwn(ctx context.Context, cfg config.Config, gh GitHub
 			continue
 		}
 		own := running(repo)
-		t := config.Target{Name: repo, Cold: max(0, all.Cold-(used-own)), Labels: all.Labels}
+		t := config.Target{Name: repo, Cold: max(0, all.Cold-(used-own)), Labels: all.Labels, Image: all.Image}
 		sub := Target{}
 		rs, err := m.reconcile(ctx, cfg, gh, eng, t, enabled, s.jobs, byTarget[repo], &sub)
 		runners = append(runners, rs...)

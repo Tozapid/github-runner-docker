@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Go tools that the workflow runs",
+      "managerFilePatterns": ["/^\\.github/workflows/build\\.yml$/"],
+      "matchStrings": ["go (?:run|install) (?<packageName>[^\\s@]+?)/cmd/\\S+?@(?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "{{{packageName}}}",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "The golangci-lint version that its action installs",
+      "managerFilePatterns": ["/^\\.github/workflows/build\\.yml$/"],
+      "matchStrings": ["golangci-lint-action@\\S+\\s+with:\\s+version: (?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "golangci/golangci-lint",
+      "datasourceTemplate": "github-releases"
+    }
+  ]
+}

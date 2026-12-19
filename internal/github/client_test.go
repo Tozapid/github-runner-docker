@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,5 +156,38 @@ func TestDeviceFlow(t *testing.T) {
 	}
 	if tok, err := d.Wait(context.Background(), code); tok != "tok" || err != nil {
 		t.Fatal(tok, err)
+	}
+}
+
+func TestLogAndActions(t *testing.T) {
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the token was sent to another host")
+		}
+		fmt.Fprint(w, "line 1\nline 2")
+	}))
+	defer storage.Close()
+	var calls []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodGet {
+			// Another name of the same address, so it is another host.
+			http.Redirect(w, r, strings.Replace(storage.URL, "127.0.0.1", "localhost", 1), http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, "{}")
+	}))
+	defer api.Close()
+	c, ctx := NewWithURL(api.URL, "t"), context.Background()
+	if text, err := c.Log(ctx, "o/r", 5); err != nil || text != "line 1\nline 2" {
+		t.Fatal(text, err)
+	}
+	if err := errors.Join(c.Rerun(ctx, "o/r", 7, true), c.Rerun(ctx, "o/r", 7, false), c.Cancel(ctx, "o/r", 7)); err != nil {
+		t.Fatal(err)
+	}
+	want := "GET /repos/o/r/actions/jobs/5/logs,POST /repos/o/r/actions/runs/7/rerun-failed-jobs,POST /repos/o/r/actions/runs/7/rerun,POST /repos/o/r/actions/runs/7/cancel"
+	if got := strings.Join(calls, ","); got != want {
+		t.Fatal(got)
 	}
 }

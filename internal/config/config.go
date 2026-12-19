@@ -32,6 +32,8 @@ type Target struct {
 	Warm   int      `json:"warm"`   // idle runners that are always kept ready
 	Cold   int      `json:"cold"`   // extra runners started on demand for queued jobs
 	Labels []string `json:"labels"` // in addition to self-hosted, linux and the architecture
+	// Image replaces Config.Image for this target if it is not empty.
+	Image string `json:"image,omitempty"`
 }
 
 func (t Target) IsOrg() bool { return t.Name != AllRepos && !strings.Contains(t.Name, "/") }
@@ -39,7 +41,7 @@ func (t Target) IsOrg() bool { return t.Name != AllRepos && !strings.Contains(t.
 type Config struct {
 	Targets       []Target `json:"targets"`
 	Engine        string   `json:"engine"` // auto, docker, podman, nerdctl
-	Image         string   `json:"image"`
+	Image         string   `json:"image"`  // a name, or the path of a Dockerfile to build
 	CPUs          string   `json:"cpus"`
 	Memory        string   `json:"memory"`
 	DockerSocket  bool     `json:"docker_socket"`
@@ -47,7 +49,11 @@ type Config struct {
 	StartOnLaunch bool     `json:"start_on_launch"`
 	Notify        bool     `json:"notify"`
 	CheckUpdates  bool     `json:"check_updates"`
-	ClientID      string   `json:"client_id"`
+	// Cache keeps downloads of jobs in volumes, separately for each repository.
+	Cache          bool   `json:"cache"`
+	KeepAwake      bool   `json:"keep_awake"` // while jobs are running
+	PauseOnBattery bool   `json:"pause_on_battery"`
+	ClientID       string `json:"client_id"`
 	// UseGH takes the token from the GitHub CLI instead of the stored one.
 	UseGH bool `json:"use_gh"`
 	// PublicRepos lets AllRepos include public repositories. Off by default:
@@ -56,7 +62,7 @@ type Config struct {
 }
 
 func Default() Config {
-	return Config{Engine: "auto", Image: DefaultImage, PollSeconds: 15, StartOnLaunch: true, Notify: true, CheckUpdates: true}
+	return Config{Engine: "auto", Image: DefaultImage, PollSeconds: 15, StartOnLaunch: true, Notify: true, CheckUpdates: true, KeepAwake: true}
 }
 
 func (c Config) PollInterval() time.Duration { return time.Duration(c.PollSeconds) * time.Second }
@@ -75,6 +81,7 @@ func (c *Config) Normalize() {
 		for _, p := range []string{"https://", "http://", "github.com/"} {
 			n = strings.TrimPrefix(n, p)
 		}
+		c.Targets[i].Image = strings.TrimSpace(c.Targets[i].Image)
 		c.Targets[i].Name = strings.TrimSuffix(strings.Trim(n, "/"), ".git")
 	}
 	c.Image = strings.TrimSpace(c.Image)
@@ -98,6 +105,9 @@ func (c Config) Validate() error {
 			return i18n.Errorf("%s is listed twice", t.Name)
 		}
 		seen[key] = true
+		if t.Image != "" && !validImage(t.Image) {
+			return fmt.Errorf("%s: %s", t.Name, i18n.T("enter a valid runner image"))
+		}
 		if t.Warm < 0 || t.Cold < 0 || t.Warm > MaxRunners || t.Cold > MaxRunners {
 			return i18n.Errorf("%s: the number of runners must be from 0 to %d", t.Name, MaxRunners)
 		}
@@ -112,7 +122,7 @@ func (c Config) Validate() error {
 	default:
 		return i18n.Errorf("unknown container engine “%s”", c.Engine)
 	}
-	if c.Image == "" || strings.HasPrefix(c.Image, "-") || strings.ContainsAny(c.Image, " \t") {
+	if !validImage(c.Image) {
 		return errors.New(i18n.T("enter a valid runner image"))
 	}
 	if c.CPUs != "" && !cpusRe.MatchString(c.CPUs) {
@@ -125,6 +135,17 @@ func (c Config) Validate() error {
 		return errors.New(i18n.T("the polling interval must be from 5 to 3600 seconds"))
 	}
 	return nil
+}
+
+// IsDockerfile tells a path of a Dockerfile from an image name. Only absolute
+// paths are accepted: the working directory of a desktop application is random.
+func IsDockerfile(image string) bool { return filepath.IsAbs(image) }
+
+func validImage(image string) bool {
+	if IsDockerfile(image) {
+		return true
+	}
+	return image != "" && !strings.HasPrefix(image, "-") && !strings.ContainsAny(image, " \t")
 }
 
 // Dir returns the per-user directory of the application, creating it if needed.

@@ -14,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/tozapid/github-runner-docker/internal/autostart"
 	"github.com/tozapid/github-runner-docker/internal/config"
 	"github.com/tozapid/github-runner-docker/internal/ghcli"
 	"github.com/tozapid/github-runner-docker/internal/github"
@@ -226,16 +227,24 @@ func (a *accountBox) logout() {
 type targetRow struct {
 	all                      bool // config.AllRepos
 	name, warm, cold, labels *widget.Entry
+	image                    *imageEdit
 	root                     fyne.CanvasObject
+}
+
+func (r *targetRow) title() string {
+	if r.all {
+		return allReposTitle()
+	}
+	return r.name.Text
 }
 
 func fixed(w float32, o fyne.CanvasObject) fyne.CanvasObject {
 	return container.New(layout.NewGridWrapLayout(fyne.NewSize(w, o.MinSize().Height)), o)
 }
 
-func targetLine(name, warm, cold, labels, del fyne.CanvasObject) fyne.CanvasObject {
+func targetLine(name, warm, cold, labels, image, del fyne.CanvasObject) fyne.CanvasObject {
 	return container.NewBorder(nil, nil, nil,
-		container.NewHBox(fixed(76, warm), fixed(76, cold), fixed(190, labels), fixed(36, del)), name)
+		container.NewHBox(fixed(64, warm), fixed(64, cold), fixed(150, labels), fixed(170, image), fixed(36, del)), name)
 }
 
 func entry(text, hint string) *widget.Entry {
@@ -256,6 +265,7 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 			name: entry(t.Name, i18n.T("owner/repo or organization")),
 			warm: entry(strconv.Itoa(t.Warm), "0"), cold: entry(strconv.Itoa(t.Cold), "0"),
 			labels: entry(strings.Join(t.Labels, ", "), "gpu, build"),
+			image:  newImageEdit(u, t.Image, true),
 		}
 		if t.Name == config.AllRepos {
 			r.all = true
@@ -275,7 +285,7 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 		if r.all {
 			name, warm = widget.NewLabel(allReposTitle()), widget.NewLabelWithStyle("—", fyne.TextAlignCenter, fyne.TextStyle{})
 		}
-		r.root = targetLine(name, warm, r.cold, r.labels, del)
+		r.root = targetLine(name, warm, r.cold, r.labels, r.image.button(func() string { return r.title() }), del)
 		rows = append(rows, r)
 		box.Add(r.root)
 	}
@@ -291,7 +301,8 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 	c := u.cfg
 	eng := widget.NewSelect([]string{"auto", "docker", "podman", "nerdctl"}, nil)
 	eng.SetSelected(c.Engine)
-	image, cpus, memory := entry(c.Image, config.DefaultImage), entry(c.CPUs, i18n.T("no limit")), entry(c.Memory, i18n.T("no limit, for example 4g"))
+	image := newImageEdit(u, c.Image, false)
+	cpus, memory := entry(c.CPUs, i18n.T("no limit")), entry(c.Memory, i18n.T("no limit, for example 4g"))
 	poll, clientID := entry(strconv.Itoa(c.PollSeconds), "15"), entry(c.ClientID, i18n.T("optional"))
 	socket := newToggle(c.DockerSocket)
 	socket.OnChanged = func(on bool) {
@@ -317,12 +328,23 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 	notify := newToggle(c.Notify)
 
 	updates := newToggle(c.CheckUpdates)
+	login, awake, battery := newToggle(autostart.Enabled()), newToggle(c.KeepAwake), newToggle(c.PauseOnBattery)
+	cache := newToggle(c.Cache)
+	cache.OnChanged = func(on bool) {
+		if on {
+			dialog.ShowConfirm(i18n.T("Cache"), i18n.T("A job will be able to leave files for later jobs of the same repository.\nEnable this only if you trust everyone who can run jobs there."), func(ok bool) {
+				if !ok {
+					cache.SetChecked(false)
+				}
+			}, u.win)
+		}
+	}
 
 	read := func() (config.Config, error) {
 		n := config.Config{
-			Engine: eng.Selected, Image: image.Text, CPUs: cpus.Text, Memory: memory.Text, ClientID: clientID.Text,
+			Engine: eng.Selected, CPUs: cpus.Text, Memory: memory.Text, ClientID: clientID.Text,
 			DockerSocket: socket.Checked, StartOnLaunch: start.Checked, Notify: notify.Checked,
-			PublicRepos: public.Checked, CheckUpdates: updates.Checked, UseGH: u.cfg.UseGH,
+			PublicRepos: public.Checked, CheckUpdates: updates.Checked, Cache: cache.Checked, KeepAwake: awake.Checked, PauseOnBattery: battery.Checked, UseGH: u.cfg.UseGH,
 		}
 		var err error
 		if n.PollSeconds, err = strconv.Atoi(strings.TrimSpace(poll.Text)); err != nil {
@@ -346,7 +368,29 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 			n.Targets = append(n.Targets, t)
 		}
 		n.Normalize()
-		return n, n.Validate()
+		// The places of own Dockerfiles depend on the final names.
+		files := map[string]string{}
+		var err1 error
+		n.Image, err1 = image.value("common", files)
+		i := 0
+		for _, r := range rows {
+			if !r.all && strings.TrimSpace(r.name.Text) == "" {
+				continue
+			}
+			var err2 error
+			n.Targets[i].Image, err2 = r.image.value(n.Targets[i].Name, files)
+			err1 = errors.Join(err1, err2)
+			i++
+		}
+		if err := errors.Join(err1, n.Validate()); err != nil {
+			return n, err
+		}
+		for path, text := range files {
+			if err := writeDockerfile(path, text); err != nil {
+				return n, err
+			}
+		}
+		return n, nil
 	}
 	saved := widget.NewLabel("")
 	save := widget.NewButtonWithIcon(i18n.T("Save"), theme.DocumentSaveIcon(), func() {
@@ -354,6 +398,9 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 		n, err := read()
 		if err == nil {
 			err = config.Save(u.cfgPath, n)
+		}
+		if err == nil && login.Checked != autostart.Enabled() {
+			err = autostart.Set(login.Checked)
 		}
 		if err != nil {
 			dialog.ShowError(err, u.win)
@@ -367,7 +414,7 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 
 	wide := func(o fyne.CanvasObject) fyne.CanvasObject { return fixed(320, o) }
 	targets := container.NewVBox(
-		targetLine(caption(i18n.T("Repository")), caption(i18n.T("Warm")), caption(i18n.T("Cold")), caption(i18n.T("Labels")), caption("")),
+		targetLine(caption(i18n.T("Repository")), caption(i18n.T("Warm")), caption(i18n.T("Cold")), caption(i18n.T("Labels")), caption(i18n.T("Image")), caption("")),
 		box,
 		container.NewHBox(widget.NewButtonWithIcon(i18n.T("Add"), theme.ContentAddIcon(), func() { add(config.Target{Warm: 1}) }),
 			widget.NewButtonWithIcon(allReposTitle(), theme.ContentAddIcon(), func() {
@@ -386,12 +433,17 @@ func (u *UI) buildSettings() fyne.CanvasObject {
 		hint,
 		group(i18n.T("Containers"),
 			setting(i18n.T("Engine"), "", wide(eng)),
-			setting(i18n.T("Runner image"), i18n.T("The environment of jobs: the GitHub runner and the tools they need"), wide(image)),
+			image.root,
+			u.imagesRow(),
 			setting(i18n.T("CPUs per runner"), "", wide(cpus)),
 			setting(i18n.T("Memory per runner"), "", wide(memory)),
-			setting(i18n.T("Docker access"), i18n.T("Jobs will be able to control Docker on this computer"), socket)),
+			setting(i18n.T("Docker access"), i18n.T("Jobs will be able to control Docker on this computer"), socket),
+			setting(i18n.T("Cache"), i18n.T("Keeps downloads of jobs: Terraform, npm, pip, Go, setup actions"), container.NewHBox(u.clearCacheButton(), container.NewCenter(cache)))),
 		group(i18n.T("Application"),
+			setting(i18n.T("Open at login"), i18n.T("Without the window, only the status bar icon"), login),
 			setting(i18n.T("Start runners at launch"), "", start),
+			setting(i18n.T("Keep the computer awake while jobs are running"), i18n.T("Closing the lid of a laptop still puts it to sleep"), awake),
+			setting(i18n.T("Do not start runners on battery"), "", battery),
 			setting(i18n.T("Notify when workflows finish"), "", notify),
 			setting(i18n.T("Check for updates automatically"), "", updates),
 			setting(i18n.T("Polling interval, seconds"), "", wide(poll)),

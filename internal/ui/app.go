@@ -26,7 +26,9 @@ import (
 	"github.com/tozapid/github-runner-docker/internal/i18n"
 	"github.com/tozapid/github-runner-docker/internal/instance"
 	"github.com/tozapid/github-runner-docker/internal/manager"
+	"github.com/tozapid/github-runner-docker/internal/power"
 	"github.com/tozapid/github-runner-docker/internal/secret"
+	"github.com/tozapid/github-runner-docker/internal/stats"
 	"github.com/tozapid/github-runner-docker/internal/update"
 )
 
@@ -47,22 +49,27 @@ type UI struct {
 	cfgPath  string
 	clientID string // built-in OAuth client ID
 	version  string
+	icon     fyne.Resource
+	about    fyne.Window // nil when closed
+	glass    bool        // installed in the window
+	stats    *stats.Store
 	log      *os.File // nil if it cannot be written
 
 	gh    *github.Client
 	login string
 	snap  manager.Snapshot
 
-	status  *widget.Label
-	toggle  *widget.Button
-	runners *runnersTab
-	runs    *runsTab
-	events  *eventsTab
-	account *accountBox
-	pages   []fyne.CanvasObject
-	nav     []*navItem
-	title   *widget.Label
-	user    *widget.Label
+	status    *widget.Label
+	toggle    *widget.Button
+	runners   *runnersTab
+	runs      *runsTab
+	events    *eventsTab
+	statsPage *statsTab
+	account   *accountBox
+	pages     []fyne.CanvasObject
+	nav       []*navItem
+	title     *widget.Label
+	user      *widget.Label
 
 	release      update.Release // newer than this one, if any
 	updateButton *widget.Button
@@ -72,13 +79,14 @@ type UI struct {
 }
 
 // Run shows the application and returns when the user quits.
-func Run(version, clientID string) error {
+// hidden leaves only the status bar icon.
+func Run(version, clientID string, icon []byte, hidden bool) error {
 	dir, err := config.Dir()
 	if err != nil {
 		return err
 	}
 	logPath := filepath.Join(dir, "app.log")
-	u := &UI{cfgPath: filepath.Join(dir, "config.json"), version: version, clientID: clientID}
+	u := &UI{cfgPath: filepath.Join(dir, "config.json"), version: version, clientID: clientID, icon: fyne.NewStaticResource("Icon.png", icon)}
 	show := make(chan struct{}, 1)
 	first, err := instance.Acquire(dir, func() {
 		select {
@@ -109,12 +117,30 @@ func Run(version, clientID string) error {
 	u.mgr = manager.New(cfg, detect,
 		func(s manager.Snapshot) { fyne.Do(func() { u.setSnapshot(s) }) },
 		func(e manager.Event) { fyne.Do(func() { u.addEvent(e) }) })
+	u.mgr.Power = &computer{}
+	var statsErr error
+	u.stats, statsErr = stats.Open(filepath.Join(dir, "stats.json"))
+	u.mgr.OnJob = func(j stats.Job) {
+		err := u.stats.Add(j)
+		fyne.Do(func() {
+			u.statsPage.refresh()
+			if err != nil {
+				u.addEvent(manager.Event{Time: time.Now(), Error: true, Text: err.Error()})
+			}
+		})
+	}
 	u.build()
+	if statsErr != nil {
+		u.addEvent(manager.Event{Time: time.Now(), Error: true, Text: statsErr.Error()})
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	loopDone := make(chan struct{})
 	u.app.Lifecycle().SetOnStarted(func() {
-		installGlass(u.win)
+		if !hidden {
+			installGlass(u.win)
+			u.glass = true
+		}
 		go func() {
 			defer close(loopDone)
 			u.mgr.Loop(ctx)
@@ -130,7 +156,12 @@ func Run(version, clientID string) error {
 			dialog.ShowError(i18n.Errorf("the settings cannot be read, using the defaults: %w", cfgErr), u.win)
 		}
 	})
-	u.win.Show()
+	if _, ok := u.app.(desktop.App); !ok {
+		hidden = false // there would be no way to open the window
+	}
+	if !hidden {
+		u.win.Show()
+	}
 	u.app.Run()
 
 	// The window is closed already; take idle runners off GitHub.
@@ -145,6 +176,12 @@ func Run(version, clientID string) error {
 	return nil
 }
 
+// computer is the manager.Power of this computer.
+type computer struct{ power.Inhibitor }
+
+func (c *computer) OnBattery() bool         { return power.OnBattery() }
+func (c *computer) KeepAwake(on bool) error { return c.Set(on) }
+
 func detect(ctx context.Context, name string) (manager.Engine, error) {
 	c, err := engine.Detect(ctx, name)
 	if err != nil {
@@ -157,12 +194,13 @@ func detect(ctx context.Context, name string) (manager.Engine, error) {
 const (
 	pageRunners = iota
 	pageRuns
+	pageStats
 	pageEvents
 	pageSettings
 )
 
 func pageTitles() []string {
-	return []string{i18n.T("Runners"), i18n.T("Workflows"), i18n.T("Log"), i18n.T("Settings")}
+	return []string{i18n.T("Runners"), i18n.T("Workflows"), i18n.T("Statistics"), i18n.T("Log"), i18n.T("Settings")}
 }
 
 func allReposTitle() string { return i18n.T("All my repositories") }
@@ -181,9 +219,10 @@ func (u *UI) build() {
 	refresh := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), u.mgr.Wake)
 
 	u.runners, u.runs, u.events = newRunnersTab(), newRunsTab(u), newEventsTab()
-	u.pages = []fyne.CanvasObject{u.runners.root, u.runs.root, u.events.root, u.buildSettings()}
+	u.statsPage = newStatsTab(u.stats)
+	u.pages = []fyne.CanvasObject{u.runners.root, u.runs.root, u.statsPage.root, u.events.root, u.buildSettings()}
 	navBox := container.NewVBox()
-	for i, icon := range []navIcon{navRunners, navRuns, navEvents, navSettings} {
+	for i, icon := range []navIcon{navRunners, navRuns, navStats, navEvents, navSettings} {
 		item := newNavItem(icon, pageTitles()[i], func() { u.selectPage(i) })
 		u.nav = append(u.nav, item)
 		navBox.Add(item)
@@ -215,6 +254,10 @@ func (u *UI) build() {
 	if _, ok := u.app.(desktop.App); ok {
 		u.win.SetCloseIntercept(u.win.Hide)
 	}
+	if hasGlass {
+		// Fyne puts this into the application menu instead of the system item.
+		u.win.SetMainMenu(fyne.NewMainMenu(fyne.NewMenu("", fyne.NewMenuItem("About", u.showAbout))))
+	}
 	u.selectPage(pageRunners)
 	u.setSnapshot(manager.Snapshot{Enabled: u.cfg.StartOnLaunch})
 }
@@ -244,10 +287,17 @@ func (u *UI) selectPage(n int) {
 		u.nav[i].setSelected(i == n)
 	}
 	u.title.SetText(pageTitles()[n])
+	if n == pageStats {
+		u.statsPage.refresh() // the day may have changed
+	}
 }
 
 func (u *UI) show() {
 	u.win.Show()
+	if !u.glass {
+		u.glass = true
+		installGlass(u.win)
+	}
 	u.win.RequestFocus()
 }
 
@@ -290,14 +340,17 @@ func statusLine(s manager.Snapshot) string {
 	switch {
 	case !s.SignedIn:
 		return i18n.T("Not signed in — open Settings")
-	case s.Activity != "":
-		return s.Activity + "…"
 	case t.err != "":
 		return i18n.F("Error: %s", strings.ReplaceAll(t.err, "\n", "; "))
 	}
 	line := i18n.F("Ready: %d · Busy: %d · Queued jobs: %d", t.idle, t.busy, t.queued)
 	if !s.Enabled {
 		line = i18n.F("Paused · %s", line)
+	} else if s.Battery {
+		line = i18n.F("On battery · %s", line)
+	}
+	if s.Activity != "" {
+		line += " · " + s.Activity + "…"
 	}
 	return line
 }
@@ -314,7 +367,7 @@ func (u *UI) updateTray() {
 		icon = iconError
 	case t.busy > 0:
 		icon = iconBusy
-	case !s.SignedIn || !s.Enabled:
+	case !s.SignedIn || !s.Enabled || s.Battery:
 		icon = iconPaused
 	}
 	if icon != u.trayIcon {
@@ -365,6 +418,7 @@ func (u *UI) updateTray() {
 	items = append(items,
 		fyne.NewMenuItem(toggle, func() { u.mgr.SetEnabled(!u.snap.Enabled) }),
 		fyne.NewMenuItem(i18n.T("Open window"), u.show),
+		fyne.NewMenuItem(i18n.T("About"), u.showAbout),
 		fyne.NewMenuItemSeparator(), quit)
 	d.SetSystemTrayMenu(fyne.NewMenu(appName, items...))
 }

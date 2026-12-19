@@ -84,6 +84,6 @@ func (u *UI) updateRow() fyne.CanvasObject {
 			})
 		}()
 	})
-	return container.NewBorder(nil, nil, nil, container.NewCenter(check),
+	return container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(widget.NewButton(i18n.T("About"), u.showAbout), check)),
 		container.New(tight{}, widget.NewLabel(i18n.F("Version %s", u.version)), status))
 }

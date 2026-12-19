@@ -160,7 +160,9 @@ func (c *Client) send(ctx context.Context, token, method, path string, in, out a
 			c.remember(u, cached{etag: etag, next: next, body: data})
 		}
 	}
-	if out != nil {
+	if text, ok := out.(*string); ok {
+		*text = string(data)
+	} else if out != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
 			return "", i18n.Errorf("GitHub response: %w", err)
 		}
@@ -344,6 +346,7 @@ type Job struct {
 	Labels     []string  `json:"labels"`
 	RunnerName string    `json:"runner_name"`
 	URL        string    `json:"html_url"`
+	Created    time.Time `json:"created_at"`
 	Started    time.Time `json:"started_at"`
 	Completed  time.Time `json:"completed_at"`
 }
@@ -360,4 +363,27 @@ func (c *Client) Jobs(ctx context.Context, repo string, run int64) ([]Job, error
 		p = next
 	}
 	return all, nil
+}
+
+// Log returns the log of a finished job. GitHub redirects to its file storage;
+// the HTTP client does not send the token to another host.
+func (c *Client) Log(ctx context.Context, repo string, job int64) (string, error) {
+	var text string
+	_, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", repo, job), nil, &text)
+	return text, err
+}
+
+// Rerun starts a finished run again, either all its jobs or the failed ones.
+func (c *Client) Rerun(ctx context.Context, repo string, run int64, failedOnly bool) error {
+	action := "rerun"
+	if failedOnly {
+		action = "rerun-failed-jobs"
+	}
+	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/actions/runs/%d/%s", repo, run, action), nil, nil)
+	return err
+}
+
+func (c *Client) Cancel(ctx context.Context, repo string, run int64) error {
+	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/actions/runs/%d/cancel", repo, run), nil, nil)
+	return err
 }

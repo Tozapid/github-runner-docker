@@ -2,9 +2,20 @@
 
 An application for macOS, Windows and Linux that runs self-hosted GitHub Actions runners in containers. It is controlled from a window and a status bar icon. The interface is native (Go and [Fyne](https://fyne.io)), without a browser or a local web server.
 
+![Runners](docs/runners.png)
+
+<details>
+<summary>More screenshots</summary>
+
+![Workflows](docs/workflows.png)
+
+![Statistics](docs/statistics.png)
+
+</details>
+
 - Each job runs in a new container, which is removed afterwards.
 - Runners are registered in a repository (`owner/repo`), in an organization (`my-org`), or in all your repositories.
-- Workflow runs and jobs are shown with their status, and a notification arrives when a run finishes.
+- Workflow runs and jobs are shown with their status, and a notification arrives when a run finishes. The log of a finished job opens in the application, and runs can be cancelled or started again.
 - Container engines: Docker, Podman or nerdctl.
 - Light and dark themes. On macOS 26 and later the side bar is the system Liquid Glass, on earlier versions it is a translucent material.
 - Languages: English, Russian, Ukrainian, German, Spanish and French. The application uses the system language; there is no setting for it.
@@ -36,7 +47,7 @@ The application checks for new versions at launch and once a day. It only tells 
 | Method | Requirements |
 | --- | --- |
 | With GitHub | Client ID of an [OAuth App](https://github.com/settings/developers) with Device Flow enabled |
-| With a token | Classic: `repo`, and `admin:org` for organizations. Fine-grained: Actions — read, Administration — write; for organizations also Self-hosted runners — write |
+| With a token | Classic: `repo`, and `admin:org` for organizations. Fine-grained: Actions — read and write, Administration — write; for organizations also Self-hosted runners — write |
 | `gh` CLI | A completed `gh auth login`. For organizations: `gh auth refresh -s admin:org` |
 
 An entered token is kept in the system password store, not in the settings file. With `gh` no token is stored: the application asks `gh` for it each time, and `gh` renews expiring tokens itself.
@@ -73,7 +84,7 @@ When the application quits, idle runners are removed. Busy ones finish their job
 
 The runner image is the container image in which jobs run. It contains the GitHub runner and the programs that jobs can call. The default, `ghcr.io/actions/actions-runner:latest`, has few programs: for example, a C compiler and the AWS CLI are not installed.
 
-If jobs need more, build an image on top of it and enter its name in the settings:
+If jobs need more, write a Dockerfile on top of it, either in the settings (**Write a Dockerfile**) or in a file chosen there (**Dockerfile on disk**):
 
 ```dockerfile
 FROM ghcr.io/actions/actions-runner:latest
@@ -82,11 +93,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 USER runner
 ```
 
-```sh
-docker build --pull -t my-runner .
-```
+The application builds the image, with the directory of the Dockerfile as the build context, and repeats this after every change of the file and once a day with the newest base image. A Dockerfile written in the settings is kept next to them and has an empty build context, so `COPY` from the computer needs a file on disk. Layers that did not change are reused; **Update now** in the settings builds everything from scratch. If a build fails, the previous image stays in use.
 
-The application pulls the image once a day. An image that was built locally cannot be pulled, so rebuild it from time to time to get a current runner.
+The name of an existing image can be entered instead. It is pulled once a day. Each repository or organization can have its own image, entered in its line.
+
+## Cache
+
+Every job starts in a clean container, so it downloads everything again. With **Cache** on, downloads are kept in volumes of the container engine. They are separate for each repository or organization, and a volume is used by one runner at a time, so there can be as many of them as runners working in parallel.
+
+Terraform providers, npm, pip, Go modules and the tools of actions such as `setup-go` use the cache without any changes. A job can keep other files in `$RUNNER_CACHE_DIR`.
+
+A job can leave files for later jobs, so turn the cache on only if you trust everyone who can run jobs in these repositories.
+
+## Power
+
+While jobs are running, the computer does not go to sleep because of inactivity. Closing the lid of a laptop still puts it to sleep. There is also a setting not to start runners on battery; jobs that are running then finish.
 
 ## Limitations and security
 
@@ -97,7 +118,7 @@ The application pulls the image once a day. An image that was built locally cann
 
 ## Files
 
-The settings (`config.json`) and the log (`app.log`) are in `~/Library/Application Support/github-runner-docker` on macOS, `~/.config/github-runner-docker` on Linux, and `%AppData%\github-runner-docker` on Windows.
+The settings (`config.json`), the statistics (`stats.json`) and the log (`app.log`) are in `~/Library/Application Support/github-runner-docker` on macOS, `~/.config/github-runner-docker` on Linux, and `%AppData%\github-runner-docker` on Windows.
 
 ## Development
 
@@ -122,4 +143,18 @@ The workflow builds the archives, creates the tag and the release, and updates t
 
 Set the repository variable `OAUTH_CLIENT_ID` to let users sign in with GitHub without entering a Client ID.
 
-The interface font is [Inter](https://rsms.me/inter/), licensed under the SIL OFL 1.1 (`internal/ui/fonts/Inter-LICENSE.txt`).
+### Signing for macOS
+
+Without a certificate the application is signed ad hoc. To have it signed and notarized, join the Apple Developer Program and set these repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE` | Developer ID Application certificate with its key, `.p12` in Base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | Password of the `.p12` file |
+| `APPLE_ID` | Apple account |
+| `APPLE_TEAM_ID` | Team ID |
+| `APPLE_APP_PASSWORD` | App-specific password of the account |
+
+## License
+
+[MIT](LICENSE). The interface font is [Inter](https://rsms.me/inter/), licensed under the SIL OFL 1.1 (`internal/ui/fonts/Inter-LICENSE.txt`).
