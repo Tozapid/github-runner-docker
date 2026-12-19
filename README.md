@@ -116,10 +116,9 @@ Texts in the code are English and serve as keys for `internal/i18n/lang/*.json`.
 
 ### Release
 
-1. In `CHANGELOG.md`, rename `Unreleased` to the version, for example `## [0.1.0] - 2026-12-19`, and commit it to `main`.
-2. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`.
+The first entry of `CHANGELOG.md`, `## vX.Y.Z`, is the release that a merge to `main` makes. The text of the entry becomes the release notes. If that version is already released, the merge releases nothing. A version below the latest release fails the check.
 
-The workflow builds the archives, publishes the release with the text from the changelog, and updates the Homebrew cask in `Casks`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a pre-release and leaves the cask alone.
+The workflow builds the archives, creates the tag and the release, and updates the Homebrew cask in `Casks`.
 
 Set the repository variable `OAUTH_CLIENT_ID` to let users sign in with GitHub without entering a Client ID.
 
