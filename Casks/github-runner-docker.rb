@@ -1,6 +1,6 @@
 cask "github-runner-docker" do
-  version "0.2.0"
-  sha256 "c60bf61acf42f38988382f758f066b64b8bf64468fd230720c231aa4c90a74b9"
+  version "0.2.1"
+  sha256 "fd04374524e4d7e868dae9509e39b222c0fe07e318f420ebd3246bc79166965a"
 
   url "https://github.com/Tozapid/github-runner-docker/releases/download/v#{version}/github-runner-docker-v#{version}-macos-universal.zip"
   name "GitHub Runner Docker"
