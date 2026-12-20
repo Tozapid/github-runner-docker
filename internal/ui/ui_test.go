@@ -1,21 +1,20 @@
 package ui
 
 import (
-	"context"
-	"errors"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 
 	"github.com/tozapid/github-runner-docker/internal/config"
+	"github.com/tozapid/github-runner-docker/internal/core"
 	"github.com/tozapid/github-runner-docker/internal/github"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
 	"github.com/tozapid/github-runner-docker/internal/manager"
@@ -32,16 +31,21 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func newTestUI(t *testing.T, version string, cfg config.Config) *UI {
+	u := &UI{app: test.NewApp(), icon: theme.ComputerIcon()}
+	u.App = core.New(version, "", t.TempDir(), cfg, u)
+	return u
+}
+
 func TestUpdateIsShownOnce(t *testing.T) {
-	u := &UI{cfg: config.Default(), version: "v1.0.0", app: test.NewApp()}
-	u.mgr = manager.New(u.cfg, nil, func(manager.Snapshot) {}, func(manager.Event) {})
+	u := newTestUI(t, "v1.0.0", config.Default())
 	u.build()
-	u.setRelease(update.Release{Version: "v1.0.0"})
+	u.SetRelease(update.Release{Version: "v1.0.0"})
 	if u.updateButton.Visible() {
 		t.Fatal("the same version is offered")
 	}
 	for range 2 {
-		u.setRelease(update.Release{Version: "v1.1.0"})
+		u.SetRelease(update.Release{Version: "v1.1.0"})
 	}
 	if !u.updateButton.Visible() || len(u.events.items) != 1 {
 		t.Fatal(u.updateButton.Visible(), u.events.items)
@@ -50,19 +54,17 @@ func TestUpdateIsShownOnce(t *testing.T) {
 
 // TestTabs draws each tab. Set UI_SCREENSHOTS to a directory to save images.
 func TestTabs(t *testing.T) {
-	u := &UI{cfg: config.Default(), cfgPath: filepath.Join(t.TempDir(), "c.json"), version: "test"}
-	u.cfg.Targets = []config.Target{{Name: "me/app", Warm: 1, Cold: 3, Labels: []string{"gpu"}}, {Name: config.AllRepos, Cold: 4}}
-	u.app = test.NewApp()
+	cfg := config.Default()
+	cfg.Targets = []config.Target{{Name: "me/app", Warm: 1, Cold: 3, Labels: []string{"gpu"}}, {Name: config.AllRepos, Cold: 4}}
+	u := newTestUI(t, "test", cfg)
 	u.app.Settings().SetTheme(testTheme{variant: theme.VariantLight})
-	u.stats, _ = stats.Open(filepath.Join(t.TempDir(), "stats.json"))
+	u.Stats, _ = stats.Open(filepath.Join(t.TempDir(), "stats.json"))
 	for i := range 200 {
 		end := time.Now().AddDate(0, 0, -(i*i)%30)
-		if err := u.stats.Add(stats.Job{Failed: i%9 == 0, Created: end.Add(-5 * time.Minute), Started: end.Add(-4 * time.Minute), Finished: end}); err != nil {
+		if err := u.Stats.Add(stats.Job{Failed: i%9 == 0, Created: end.Add(-5 * time.Minute), Started: end.Add(-4 * time.Minute), Finished: end}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	u.mgr = manager.New(u.cfg, func(context.Context, string) (manager.Engine, error) { return nil, errors.New("none") },
-		func(manager.Snapshot) {}, func(manager.Event) {})
 	u.build()
 	u.win.Resize(fyne.NewSize(1060, 700))
 	now := time.Now()
@@ -77,15 +79,15 @@ func TestTabs(t *testing.T) {
 			{Name: "grd-1", Target: "me/app", State: manager.Busy, Job: "build", Created: now},
 			{Name: "grd-2", Target: "me/app", State: manager.Idle, Created: now}},
 	}
-	u.setSnapshot(snap)
+	u.SetSnapshot(snap)
 	u.runs.list.Select(1)
 	u.runs.jobs = []github.Job{{Name: "build", Status: "completed", Conclusion: "failure", Started: now.Add(-time.Minute), Completed: now}}
-	u.addEvent(manager.Event{Time: now, Text: "me/app: runner grd-2 started"})
-	u.addEvent(manager.Event{Time: now, Error: true, Text: "acme: GitHub 403: Forbidden"})
+	u.AddEvent(manager.Event{Time: now, Text: "me/app: runner grd-2 started"})
+	u.AddEvent(manager.Event{Time: now, Error: true, Text: "acme: GitHub 403: Forbidden"})
 
 	// A new run shifts the list, the selection must follow the same run.
 	snap.Runs = append([]github.Run{{ID: 4, Name: "new", Status: "queued"}}, runs...)
-	u.setSnapshot(snap)
+	u.SetSnapshot(snap)
 	if u.runs.selected != 2 || len(u.runs.jobs) != 1 {
 		t.Error("selection is lost")
 	}
@@ -93,7 +95,7 @@ func TestTabs(t *testing.T) {
 	dir := os.Getenv("UI_SCREENSHOTS")
 	for name, v := range map[string]fyne.ThemeVariant{"light": theme.VariantLight, "dark": theme.VariantDark} {
 		u.app.Settings().SetTheme(testTheme{variant: v})
-		for i, title := range pageTitles() {
+		for i, title := range core.PageTitles() {
 			u.selectPage(i)
 			img := u.win.Canvas().Capture()
 			if dir == "" {
@@ -139,61 +141,8 @@ func TestToggle(t *testing.T) {
 	}
 }
 
-func TestStatusLine(t *testing.T) {
-	if s := statusLine(manager.Snapshot{}); s == "" {
-		t.Fatal("empty")
-	}
-	s := manager.Snapshot{SignedIn: true, Targets: []manager.Target{{Name: "a/b", Idle: 1, Queued: 2}}}
-	if got := statusLine(s); got != "Paused · Ready: 1 · Busy: 0 · Queued jobs: 2" {
-		t.Fatal(got)
-	}
-}
-
-func TestLogExcerpt(t *testing.T) {
-	log := "\ufeff2026-05-01T10:00:00.1234567Z ##[group]Run make\r\n" +
-		"2026-05-01T10:00:01.1234567Z \x1b[31mred\x1b[0m\r\n" +
-		"2026-05-01T10:00:02.1234567Z ##[error]Process completed with exit code 1.\r\n" +
-		"2026-05-01T10:00:03.1234567Z Cleaning up\r\n"
-	if got := logExcerpt(log); got != "Run make\nred\n✗ Process completed with exit code 1." {
-		t.Fatalf("%q", got)
-	}
-	if got := logExcerpt(strings.Repeat("x\n", 1000) + "end"); strings.Count(got, "\n") != shownLines-1 || !strings.HasSuffix(got, "end") {
-		t.Fatal("not the last lines")
-	}
-	if logExcerpt("") != "" {
-		t.Fatal("empty")
-	}
-}
-
-func TestRunControl(t *testing.T) {
-	for want, r := range map[string]github.Run{
-		"Cancel run":    {Status: "in_progress"},
-		"Re-run failed": {Status: "completed", Conclusion: "failure"},
-		"Re-run":        {Status: "completed", Conclusion: "success"},
-	} {
-		if got, question, _ := controlOf(nil, r); got != want || question == "" {
-			t.Errorf("%+v: %q, %q", r, got, question)
-		}
-	}
-}
-
-// The manager must be able to go on while the interface is stuck.
-func TestUIQueue(t *testing.T) {
-	release, got := make(chan struct{}), make(chan int, 3)
-	do := newUIQueue(func(f func()) { <-release; f() })
-	for i := range 3 {
-		do(func() { got <- i })
-	}
-	close(release)
-	for i := range 3 {
-		if n := <-got; n != i {
-			t.Fatal("wrong order")
-		}
-	}
-}
-
 func TestTargetList(t *testing.T) {
-	u := &UI{app: test.NewApp(), cfgPath: filepath.Join(t.TempDir(), "config.json")}
+	u := newTestUI(t, "test", config.Default())
 	l := newTargetList(u, []config.Target{{Name: "me/app", Warm: 1, Cold: 3, Labels: []string{"gpu", "big"}}, {Name: config.AllRepos, Cold: 4}})
 	l.add(config.Target{}) // left empty
 	rows := l.filled()
@@ -212,8 +161,36 @@ func TestTargetList(t *testing.T) {
 	}
 }
 
+// The wheel over a field must scroll the page, and a click must still get into it.
+func TestWheelOverEntry(t *testing.T) {
+	u := newTestUI(t, "test", config.Default())
+	u.app.Settings().SetTheme(testTheme{variant: theme.VariantLight})
+	u.build()
+	u.win.Resize(fyne.NewSize(1060, 500))
+	u.selectPage(core.PageSettings)
+	e := u.account.token
+	center := fyne.CurrentApp().Driver().AbsolutePositionForObject(e).AddXY(e.Size().Width/2, e.Size().Height/2)
+	// The driver looks for these kinds of objects when a button is pressed.
+	switch any(e.wheel).(type) {
+	case fyne.Tappable, fyne.SecondaryTappable, fyne.DoubleTappable, fyne.Focusable, fyne.Draggable, desktop.Mouseable:
+		t.Fatal("clicks do not get into the field")
+	}
+	e.MouseDown(&desktop.MouseEvent{Button: desktop.MouseButtonPrimary})
+	if u.win.Canvas().Focused() != fyne.Focusable(e) {
+		t.Fatal("not focused by a click")
+	}
+	test.Scroll(u.win.Canvas(), center, 0, -60)
+	if u.settingsPage.Offset.Y != 60 {
+		t.Fatal("the page did not move:", u.settingsPage.Offset)
+	}
+	test.Type(e, "abc")
+	if e.Text != "abc" {
+		t.Fatal(e.Text)
+	}
+}
+
 func TestAbout(t *testing.T) {
-	u := &UI{app: test.NewApp(), version: "v1.0.0", icon: theme.ComputerIcon()}
+	u := newTestUI(t, "v1.0.0", config.Default())
 	u.showAbout()
 	first := u.about
 	u.showAbout()
@@ -230,7 +207,7 @@ func TestAbout(t *testing.T) {
 }
 
 func TestImageEdit(t *testing.T) {
-	u := &UI{app: test.NewApp(), cfgPath: filepath.Join(t.TempDir(), "config.json")}
+	u := newTestUI(t, "test", config.Default())
 	value := func(e *imageEdit) (string, map[string]string, error) {
 		files := map[string]string{}
 		v, err := e.value("Me/App", files)
@@ -250,17 +227,17 @@ func TestImageEdit(t *testing.T) {
 	}
 	e.choice.SetSelected("Write a Dockerfile")
 	path, files, err := value(e)
-	if err != nil || !config.IsDockerfile(path) || files[path] != dockerfileTemplate || path != u.dockerfilePath("me/app") {
+	if err != nil || !config.IsDockerfile(path) || files[path] != core.DockerfileTemplate("") || path != u.DockerfilePath("me/app") {
 		t.Fatal(path, files, err)
 	}
 	// Names that look the same in a path must not share a file.
-	if u.dockerfilePath("a/b") == u.dockerfilePath("a-b") || !strings.HasPrefix(u.dockerfilePath(config.AllRepos), u.imagesDir()) {
-		t.Fatal(u.dockerfilePath("a/b"), u.dockerfilePath(config.AllRepos))
+	if u.DockerfilePath("a/b") == u.DockerfilePath("a-b") || !u.IsOwnDockerfile(u.DockerfilePath(config.AllRepos)) {
+		t.Fatal(u.DockerfilePath("a/b"), u.DockerfilePath(config.AllRepos))
 	}
 	if err := writeDockerfiles(files); err != nil {
 		t.Fatal(err)
 	}
-	if e = newImageEdit(u, path, true); e.mode != imageText || e.text.Text != dockerfileTemplate {
+	if e = newImageEdit(u, path, true); e.mode != imageText || e.text.Text != core.DockerfileTemplate("") {
 		t.Fatal(e.mode, e.text.Text)
 	}
 	e.text.SetText("RUN true")

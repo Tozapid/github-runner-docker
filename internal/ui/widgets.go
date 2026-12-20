@@ -105,13 +105,6 @@ func centered(l *widget.Label) *widget.Label {
 	return l
 }
 
-func entry(text, hint string) *widget.Entry {
-	e := widget.NewEntry()
-	e.SetPlaceHolder(hint)
-	e.SetText(text)
-	return e
-}
-
 // fixed gives an object a width and keeps its height.
 func fixed(w float32, o fyne.CanvasObject) fyne.CanvasObject {
 	return container.NewGridWrap(fyne.NewSize(w, o.MinSize().Height), o)

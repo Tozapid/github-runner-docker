@@ -103,7 +103,7 @@ jobs:
           number="0.0.0"
           if [[ "$VERSION" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then number="${BASH_REMATCH[1]}"; fi
 
-          jq -n --arg v "$VERSION" --arg c "$CLIENT_ID" '{version: $v, client_id: $c}' > build.json
+          jq -n --arg v "$VERSION" --arg c "$CLIENT_ID" '{version: $v, client_id: $c}' > internal/build/build.json
           "$(go env GOPATH)/bin/fyne" package --target "$TARGET" --release \
             --app-version "$number" --app-build "$GITHUB_RUN_NUMBER"
 
@@ -145,9 +145,42 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The terminal version needs no C compiler, so one job builds all systems.
+  tui:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      CGO_ENABLED: "0"
+      VERSION: ${{ needs.version.outputs.version }}
+      CLIENT_ID: ${{ vars.OAUTH_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          jq -n --arg v "$VERSION" --arg c "$CLIENT_ID" '{version: $v, client_id: $c}' > internal/build/build.json
+          mkdir dist
+          for target in darwin-arm64 darwin-amd64 linux-arm64 linux-amd64 windows-arm64 windows-amd64; do
+            export GOOS="${target%-*}" GOARCH="${target#*-}"
+            name="github-runner-docker" out="$PWD/dist/github-runner-docker-tui-$VERSION-$target"
+            if [[ "$GOOS" == windows ]]; then name+=".exe"; fi
+            go build -tags nogui -trimpath -ldflags "-s -w" -o "$name" .
+            if [[ "$GOOS" == windows ]]; then zip "$out.zip" "$name" LICENSE; else tar -czf "$out.tar.gz" "$name" LICENSE; fi
+            rm "$name"
+          done
+          tar -xzf "dist/github-runner-docker-tui-$VERSION-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/github-runner-docker" --version)" = "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tui
+          path: dist/*
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'push' && needs.version.outputs.release != ''
-    needs: [version, lint, build]
+    needs: [version, lint, build, tui]
     runs-on: ubuntu-24.04
     # Two merges in a row may bring the same version.
     concurrency: release-${{ needs.version.outputs.release }}
@@ -183,27 +216,25 @@ jobs:
           gh release create "$VERSION" --verify-tag --title "$VERSION" \
             --notes-file "$RUNNER_TEMP/release-notes.md" -- *
 
-      - name: Update the Homebrew cask
+      - name: Update Homebrew
         env:
           NOTARIZED: ${{ needs.build.outputs.notarized }}
         run: |
           latest="$(gh release view --json tagName --jq .tagName)"
           if [[ "$latest" != "$VERSION" ]]; then
-            echo "::notice::$latest is newer, the cask is left as it is"
+            echo "::notice::$latest is newer, the cask and the formula are left as they are"
             exit 0
           fi
-          # Of the published archive: this run may have built another one.
-          gh release download "$VERSION" --pattern '*-macos-universal.zip' --output app.zip
-          sha="$(sha256sum app.zip | cut -d' ' -f1)"
-          packaging/cask.sh "${VERSION#v}" "$sha" "$NOTARIZED" > cask.rb
+          # Of the published archives: this run may have built others.
+          gh release download "$VERSION" --pattern SHA256SUMS --dir "$RUNNER_TEMP/homebrew"
+          (cd "$RUNNER_TEMP/homebrew" && "$GITHUB_WORKSPACE/packaging/homebrew.sh" "${VERSION#v}" SHA256SUMS "$NOTARIZED")
           git fetch origin main
           git switch --force-create main origin/main
-          mkdir -p Casks
-          mv cask.rb Casks/github-runner-docker.rb
-          git add Casks/github-runner-docker.rb
+          cp -R "$RUNNER_TEMP"/homebrew/{Casks,Formula} .
+          git add Casks/github-runner-docker.rb Formula/github-runner-docker.rb
           if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update Homebrew cask to $VERSION"
+          git commit -m "Update Homebrew cask and formula to $VERSION"
           # A push with this token does not start the workflow again.
           git push origin main

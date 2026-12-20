@@ -1,42 +1,31 @@
-// Command github-runner-docker runs GitHub Actions runners in containers and
-// is controlled from the status bar.
+// Command github-runner-docker runs GitHub Actions runners in containers. It is
+// controlled from the status bar and a window, or in the terminal with --tui.
+// A build with the tag nogui has only the terminal and needs no C compiler.
 package main
 
 import (
-	_ "embed"
-	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
-	"slices"
 
-	"github.com/tozapid/github-runner-docker/internal/autostart"
-	"github.com/tozapid/github-runner-docker/internal/ui"
+	"github.com/tozapid/github-runner-docker/internal/build"
 )
 
-// CI overwrites build.json: "fyne package" sets its own -ldflags, so -X cannot
-// be used. The OAuth client ID is not a secret.
-//
-//go:embed build.json
-var buildJSON []byte
-
-//go:embed Icon.png
-var icon []byte
-
 func main() {
-	var b struct {
-		Version  string `json:"version"`
-		ClientID string `json:"client_id"`
-	}
-	if err := json.Unmarshal(buildJSON, &b); err != nil {
-		fmt.Fprintln(os.Stderr, "build.json:", err)
-		os.Exit(1)
-	}
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
+	version := flag.Bool("version", false, "print the version")
+	run := interfaceFlags()
+	flag.Parse()
+	b := build.Get()
+	if *version {
 		fmt.Println(b.Version)
 		return
 	}
-	hidden := slices.Contains(os.Args[1:], autostart.HiddenFlag)
-	if err := ui.Run(b.Version, b.ClientID, icon, hidden); err != nil {
+	err := errors.New("unexpected argument: " + flag.Arg(0))
+	if flag.NArg() == 0 {
+		err = run(b)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

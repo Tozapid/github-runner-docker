@@ -11,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/tozapid/github-runner-docker/internal/config"
+	"github.com/tozapid/github-runner-docker/internal/core"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
 )
 
@@ -24,7 +25,7 @@ type targetList struct {
 
 type targetRow struct {
 	all                      bool // config.AllRepos
-	name, warm, cold, labels *widget.Entry
+	name, warm, cold, labels *lineEntry
 	image                    *imageEdit
 }
 
@@ -41,7 +42,7 @@ func newTargetList(u *UI, targets []config.Target) *targetList {
 		l.box,
 		container.NewHBox(
 			widget.NewButtonWithIcon(i18n.T("Add"), theme.ContentAddIcon(), func() { l.add(config.Target{Warm: 1}) }),
-			widget.NewButtonWithIcon(allReposTitle(), theme.ContentAddIcon(), func() {
+			widget.NewButtonWithIcon(core.AllReposTitle(), theme.ContentAddIcon(), func() {
 				if !slices.ContainsFunc(l.rows, func(r *targetRow) bool { return r.all }) {
 					l.add(config.Target{Name: config.AllRepos, Cold: 2})
 				}
@@ -52,16 +53,16 @@ func newTargetList(u *UI, targets []config.Target) *targetList {
 func (l *targetList) add(t config.Target) {
 	r := &targetRow{
 		all:  t.Name == config.AllRepos,
-		name: entry(t.Name, i18n.T("owner/repo or organization")),
-		warm: entry(strconv.Itoa(t.Warm), "0"), cold: entry(strconv.Itoa(t.Cold), "0"),
-		labels: entry(strings.Join(t.Labels, ", "), "gpu, build"),
+		name: l.u.entry(t.Name, i18n.T("owner/repo or organization")),
+		warm: l.u.entry(strconv.Itoa(t.Warm), "0"), cold: l.u.entry(strconv.Itoa(t.Cold), "0"),
+		labels: l.u.entry(strings.Join(t.Labels, ", "), "gpu, build"),
 		image:  newImageEdit(l.u, t.Image, true),
 	}
 	title := func() string { return r.name.Text }
 	var name, warm fyne.CanvasObject = r.name, r.warm
 	if r.all {
-		title = allReposTitle
-		name, warm = widget.NewLabel(allReposTitle()), centered(widget.NewLabel("—"))
+		title = core.AllReposTitle
+		name, warm = widget.NewLabel(core.AllReposTitle()), centered(widget.NewLabel("—"))
 	}
 	del := widget.NewButtonWithIcon("", theme.DeleteIcon(), nil)
 	del.Importance = widget.LowImportance
@@ -92,13 +93,5 @@ func (l *targetList) filled() []*targetRow {
 
 // target returns the entered values without the image.
 func (r *targetRow) target() (config.Target, error) {
-	t := config.Target{Name: r.name.Text}
-	var err1, err2 error
-	t.Warm, err1 = strconv.Atoi(strings.TrimSpace(r.warm.Text))
-	t.Cold, err2 = strconv.Atoi(strings.TrimSpace(r.cold.Text))
-	if err1 != nil || err2 != nil {
-		return t, i18n.Errorf("%s: the number of runners must be a number", t.Name)
-	}
-	t.Labels = strings.FieldsFunc(r.labels.Text, func(c rune) bool { return c == ',' || c == ' ' })
-	return t, nil
+	return core.NewTarget(r.name.Text, r.warm.Text, r.cold.Text, r.labels.Text)
 }

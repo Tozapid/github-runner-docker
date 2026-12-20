@@ -1,8 +1,10 @@
 package autostart
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 )
@@ -37,5 +39,33 @@ func TestSet(t *testing.T) {
 		if out, err := exec.Command("/usr/bin/plutil", "-lint", home+"/Library/LaunchAgents/"+name+".plist").CombinedOutput(); err != nil {
 			t.Fatal(string(out))
 		}
+	}
+}
+
+func TestBrewLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Homebrew")
+	}
+	prefix, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, link := filepath.Join(prefix, "Caskroom/app/1.0/app"), filepath.Join(prefix, "bin/app")
+	if got := brewLink(exe); got != exe {
+		t.Fatal("no link yet:", got)
+	}
+	for _, p := range []string{exe, link} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.WriteFile(exe, nil, 0o600), os.Symlink(exe, link)); err != nil {
+		t.Fatal(err)
+	}
+	if got := brewLink(exe); got != link {
+		t.Fatal(got)
+	}
+	if got := brewLink("/usr/bin/app"); got != "/usr/bin/app" {
+		t.Fatal(got)
 	}
 }

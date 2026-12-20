@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -12,11 +11,8 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/ghcli"
-	"github.com/tozapid/github-runner-docker/internal/github"
+	"github.com/tozapid/github-runner-docker/internal/core"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/secret"
 )
 
 // accountBox signs in and out.
@@ -24,6 +20,7 @@ type accountBox struct {
 	u               *UI
 	root            *fyne.Container
 	status          *widget.Label
+	token           *lineEntry
 	signIn, signOut *fyne.Container
 	buttons         []*widget.Button
 }
@@ -31,16 +28,16 @@ type accountBox struct {
 func newAccountBox(u *UI) *accountBox {
 	a := &accountBox{u: u, status: widget.NewLabel("")}
 	a.status.Wrapping = fyne.TextWrapWord
-	token := widget.NewPasswordEntry()
-	token.SetPlaceHolder("Personal access token")
+	token := u.passwordEntry("Personal access token")
 	useToken := widget.NewButton(i18n.T("Sign in with token"), func() {
 		t := strings.TrimSpace(token.Text)
 		token.SetText("")
-		a.check(func(context.Context) (string, error) { return t, nil })
+		a.verify(func() (core.Session, error) { return u.SignInToken(t) })
 	})
 	browser := widget.NewButtonWithIcon(i18n.T("Sign in with GitHub"), theme.LoginIcon(), a.device)
 	browser.Importance = widget.HighImportance
-	gh := widget.NewButton(i18n.T("Use gh CLI"), a.useGH)
+	gh := widget.NewButton(i18n.T("Use gh CLI"), func() { a.verify(u.SignInGH) })
+	a.token = token
 	a.buttons = []*widget.Button{useToken, browser, gh}
 	a.signIn = container.NewVBox(container.NewHBox(browser, gh), container.NewBorder(nil, nil, nil, useToken, token))
 	a.signOut = container.NewHBox(widget.NewButtonWithIcon(i18n.T("Sign out"), theme.LogoutIcon(), a.logout))
@@ -49,24 +46,16 @@ func newAccountBox(u *UI) *accountBox {
 }
 
 func (a *accountBox) refresh() {
-	switch {
-	case a.u.gh == nil:
-		a.status.SetText(i18n.T("Not signed in"))
-		a.signIn.Show()
-		a.signOut.Hide()
-	case a.u.login == "":
-		a.status.SetText(i18n.T("The token is saved, but GitHub has not confirmed it"))
-		a.signIn.Show()
-		a.signOut.Show()
-	default:
-		text := i18n.F("Signed in as %s", a.u.login)
-		if a.u.cfg.UseGH {
-			text = i18n.F("Signed in as %s (gh CLI)", a.u.login)
+	a.status.SetText(a.u.Account())
+	show := func(c *fyne.Container, on bool) {
+		if on {
+			c.Show()
+		} else {
+			c.Hide()
 		}
-		a.status.SetText(text)
-		a.signIn.Hide()
-		a.signOut.Show()
 	}
+	show(a.signIn, a.u.Login == "")
+	show(a.signOut, a.u.GH != nil)
 }
 
 func (a *accountBox) busy(on bool) {
@@ -79,54 +68,21 @@ func (a *accountBox) busy(on bool) {
 	}
 }
 
-// useGH signs in with the GitHub CLI. Its token is never stored here.
-func (a *accountBox) useGH() {
-	a.verify(func(context.Context) (*github.Client, error) {
-		return github.NewWithSource(ghcli.New().Token), nil
-	}, secret.Delete, true)
-}
-
-// check obtains a token, verifies and stores it.
-func (a *accountBox) check(get func(context.Context) (string, error)) {
-	var token string
-	a.verify(func(ctx context.Context) (*github.Client, error) {
-		var err error
-		if token, err = get(ctx); err == nil && token == "" {
-			err = errors.New(i18n.T("the token is empty"))
-		}
-		return github.New(token), err
-	}, func() error { return secret.Save(token) }, false)
-}
-
-// verify switches to the new client if it works, then calls store.
-func (a *accountBox) verify(connect func(context.Context) (*github.Client, error), store func() error, useGH bool) {
+// verify switches to the new session if it works.
+func (a *accountBox) verify(signIn func() (core.Session, error)) {
 	u := a.u
 	a.busy(true)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		var login string
-		c, err := connect(ctx)
-		if err == nil {
-			login, err = c.User(ctx)
-		}
-		var saveErr error
-		if err == nil {
-			saveErr = store()
-			u.mgr.SetClient(c)
-		}
+		s, err := signIn()
 		fyne.Do(func() {
 			a.busy(false)
+			if err == nil {
+				err = u.Use(s)
+				a.refresh()
+				u.SetSnapshot(u.snap)
+			}
 			if err != nil {
 				dialog.ShowError(err, u.win)
-				return
-			}
-			u.gh, u.login = c, login
-			saveErr = errors.Join(saveErr, u.setUseGH(useGH))
-			a.refresh()
-			u.setSnapshot(u.snap)
-			if saveErr != nil {
-				dialog.ShowError(i18n.Errorf("signed in, but this was not saved and may be needed again after a restart: %w", saveErr), u.win)
 			}
 		})
 	}()
@@ -134,23 +90,12 @@ func (a *accountBox) verify(connect func(context.Context) (*github.Client, error
 
 func (a *accountBox) device() {
 	u := a.u
-	id := u.cfg.ClientID
-	if id == "" {
-		id = u.clientID
-	}
-	if id == "" {
-		dialog.ShowInformation(i18n.T("A Client ID is needed"),
-			i18n.T("Create an OAuth App at github.com/settings/developers, enable Device Flow,\nenter its Client ID in the field below and save the settings.\n\nOr sign in with a token or with gh CLI."), u.win)
+	flow, scopes, ok := u.DeviceFlow()
+	if !ok {
+		dialog.ShowInformation(i18n.T("A Client ID is needed"), core.SignInHelp(), u.win)
 		return
 	}
-	scopes := "repo"
-	for _, t := range u.cfg.Targets {
-		if t.IsOrg() {
-			scopes = "repo admin:org"
-		}
-	}
 	a.busy(true)
-	flow := github.DeviceFlow{ClientID: id}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		code, err := flow.Start(ctx, scopes)
@@ -185,38 +130,24 @@ func (a *accountBox) device() {
 				dialog.ShowError(err, u.win)
 				return
 			}
-			a.check(func(context.Context) (string, error) { return token, nil })
+			a.verify(func() (core.Session, error) { return u.SignInToken(token) })
 		})
 	}()
 }
 
-func (u *UI) setUseGH(on bool) error {
-	if u.cfg.UseGH == on {
-		return nil
-	}
-	u.cfg.UseGH = on
-	u.mgr.SetConfig(u.cfg)
-	return config.Save(u.cfgPath, u.cfg)
-}
-
 func (a *accountBox) logout() {
 	u := a.u
-	if err := u.setUseGH(false); err != nil {
+	if err := u.Forget(); err != nil {
 		dialog.ShowError(err, u.win)
 	}
-	u.gh, u.login = nil, ""
 	a.refresh()
 	a.busy(true)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		u.mgr.Drain(ctx) // needs the token, so before it is dropped
-		u.mgr.SetClient(nil)
-		err := secret.Delete()
+		err := u.SignOut()
 		fyne.Do(func() {
 			a.busy(false)
 			if err != nil {
-				dialog.ShowError(i18n.Errorf("the token was not removed from the password store: %w", err), u.win)
+				dialog.ShowError(err, u.win)
 			}
 		})
 	}()
