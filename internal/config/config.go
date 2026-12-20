@@ -59,13 +59,15 @@ type Config struct {
 	ClientID       string `json:"client_id"`
 	// UseGH takes the token from the GitHub CLI instead of the stored one.
 	UseGH bool `json:"use_gh"`
+	// Guard removes a runner when somebody on this computer connects to it.
+	Guard bool `json:"guard"`
 	// PublicRepos lets AllRepos include public repositories. Off by default:
 	// a pull request from a fork could run its code on this computer.
 	PublicRepos bool `json:"public_repos"`
 }
 
 func Default() Config {
-	return Config{Engine: engine.Auto, Image: DefaultImage, PollSeconds: 15, StartOnLaunch: true, Notify: true, CheckUpdates: true, KeepAwake: true}
+	return Config{Engine: engine.Auto, Image: DefaultImage, PollSeconds: 15, StartOnLaunch: true, Notify: true, CheckUpdates: true, KeepAwake: true, Guard: true}
 }
 
 func (c Config) PollInterval() time.Duration { return time.Duration(c.PollSeconds) * time.Second }

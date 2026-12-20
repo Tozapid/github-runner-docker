@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.4.0
+
+### Added
+
+- Protection of runners from the computer they run on: a runner is removed at once, with its job, when somebody connects to its container with `docker exec`, `docker cp`, `docker attach`, `docker export` or `docker commit`, and a notification is shown. It works with Docker while the application is open. It is on by default and can be turned off in the settings.
+
+### Security
+
+- The registration data of a runner is no longer in the settings of its container, where `docker inspect` showed it.
+
 ## v0.3.0
 
 ### Added

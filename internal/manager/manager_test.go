@@ -84,6 +84,7 @@ type fake struct {
 	noImage    bool
 	builds     chan bool // receives "full"; the build ends when it is read
 	specs      []engine.Spec
+	access     chan engine.Access
 }
 
 func (f *fake) Runners(context.Context, string) (l []github.Runner, _ error) {
@@ -157,6 +158,16 @@ func (f *fake) List(context.Context) (l []engine.Container, _ error) {
 		l = append(l, *c)
 	}
 	return
+}
+func (f *fake) Watch(ctx context.Context, _ time.Time, found func(engine.Access)) error {
+	for {
+		select {
+		case a := <-f.access:
+			found(a)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 func (f *fake) Remove(_ context.Context, id string) error {
 	f.mu.Lock()

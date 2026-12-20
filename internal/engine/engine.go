@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,14 +134,14 @@ func Command(ctx context.Context, path string, args ...string) *exec.Cmd {
 }
 
 func (c *CLI) run(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
-	return c.runEnv(ctx, timeout, nil, args...)
+	return c.runInput(ctx, timeout, nil, args...)
 }
 
-func (c *CLI) runEnv(ctx context.Context, timeout time.Duration, env []string, args ...string) (string, error) {
+func (c *CLI) runInput(ctx context.Context, timeout time.Duration, stdin io.Reader, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := Command(ctx, c.path, args...)
-	cmd.Env = append(cmd.Env, env...)
+	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -170,10 +172,19 @@ func (c *CLI) HasImage(ctx context.Context, image string) bool {
 	return err == nil
 }
 
-const jitEnv = "ACTIONS_RUNNER_INPUT_JITCONFIG"
+// The JIT config is a credential of the runner. It gets into the container
+// through a named pipe, so that neither "inspect" nor the files of the container
+// have it.
+const (
+	jitPipe = "/tmp/.runner-jit"
+	// startScript waits for the config for a minute, in case the application
+	// was closed in between.
+	startScript = `umask 077; mkfifo ` + jitPipe + ` || exit 1
+IFS= read -r -t 60 ACTIONS_RUNNER_INPUT_JITCONFIG <> ` + jitPipe + ` || exit 1
+rm -f ` + jitPipe + `; export ACTIONS_RUNNER_INPUT_JITCONFIG; exec /home/runner/run.sh`
+	sendScript = `until [ -p ` + jitPipe + ` ]; do sleep 0.1; done; cat > ` + jitPipe
+)
 
-// runArgs passes the JIT config by variable name only: it is a credential and
-// must not be visible in the process list.
 func runArgs(s Spec, now time.Time) []string {
 	a := []string{
 		"run", "-d", "--name", s.Name,
@@ -181,7 +192,6 @@ func runArgs(s Spec, now time.Time) []string {
 		"--label", labelTarget + "=" + s.Target,
 		"--label", labelID + "=" + strconv.FormatInt(s.RunnerID, 10),
 		"--label", labelCreated + "=" + strconv.FormatInt(now.Unix(), 10),
-		"-e", jitEnv,
 	}
 	if s.CPUs != "" {
 		a = append(a, "--cpus", s.CPUs)
@@ -198,7 +208,7 @@ func runArgs(s Spec, now time.Time) []string {
 			a = append(a, "-e", e)
 		}
 	}
-	return append(a, s.Image, "/home/runner/run.sh")
+	return append(a, s.Image, "/bin/bash", "-c", startScript)
 }
 
 func (c *CLI) Run(ctx context.Context, s Spec) error {
@@ -210,7 +220,14 @@ func (c *CLI) Run(ctx context.Context, s Spec) error {
 			return err
 		}
 	}
-	_, err := c.runEnv(ctx, 2*time.Minute, []string{jitEnv + "=" + s.JITConfig}, runArgs(s, time.Now())...)
+	args := runArgs(s, time.Now())
+	if c.Name == "docker" { // a health check would look like somebody's "exec"
+		args = slices.Insert(args, 1, "--no-healthcheck")
+	}
+	if _, err := c.run(ctx, 2*time.Minute, args...); err != nil {
+		return err
+	}
+	_, err := c.runInput(ctx, time.Minute, strings.NewReader(s.JITConfig+"\n"), "exec", "-i", s.Name, "/bin/bash", "-c", sendScript)
 	return err
 }
 
