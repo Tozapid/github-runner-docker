@@ -6,15 +6,10 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
-
-func themeColor(n fyne.ThemeColorName) color.Color {
-	return theme.Color(n)
-}
 
 // surface is a rectangle that follows the theme.
 type surface struct {
@@ -34,9 +29,9 @@ func (s *surface) CreateRenderer() fyne.WidgetRenderer {
 	r.CornerRadius = s.radius
 	w := &paintRenderer{objects: []fyne.CanvasObject{r}, layout: func(size fyne.Size) { r.Resize(size) }}
 	w.paint = func() {
-		r.FillColor = themeColor(s.fill)
+		r.FillColor = theme.Color(s.fill)
 		if s.edge != "" {
-			r.StrokeColor, r.StrokeWidth = themeColor(s.edge), 1
+			r.StrokeColor, r.StrokeWidth = theme.Color(s.edge), 1
 		}
 	}
 	w.paint()
@@ -64,7 +59,7 @@ func (r *paintRenderer) Refresh() {
 
 // card puts the content on a rounded panel.
 func card(content fyne.CanvasObject) fyne.CanvasObject {
-	return container.NewStack(newSurface(colorCard, colorCardEdge, 12), container.New(layout.NewCustomPaddedLayout(6, 6, 8, 8), content))
+	return container.NewStack(newSurface(colorCard, colorCardEdge, 12), padded(6, 6, 8, 8, content))
 }
 
 // group is a titled card with separated rows, like in System Settings.
@@ -76,10 +71,7 @@ func group(title string, rows ...fyne.CanvasObject) fyne.CanvasObject {
 		}
 		box.Add(r)
 	}
-	if title == "" {
-		return card(box)
-	}
-	return container.New(layout.NewCustomPaddedLayout(0, 10, 0, 0), container.NewVBox(bold(title), card(box)))
+	return padded(0, 10, 0, 0, container.NewVBox(bold(title), card(box)))
 }
 
 // setting is a row with a label on the left and a control on the right.
@@ -95,6 +87,52 @@ func caption(s string) *widget.Label {
 	l := widget.NewLabel(s)
 	l.SizeName = theme.SizeNameCaptionText
 	l.Importance = widget.LowImportance
+	return l
+}
+
+func ellipsis() *widget.Label {
+	l := widget.NewLabel("")
+	l.Truncation = fyne.TextTruncateEllipsis
+	return l
+}
+
+func bold(s string) *widget.Label {
+	return widget.NewLabelWithStyle(s, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+}
+
+func centered(l *widget.Label) *widget.Label {
+	l.Alignment = fyne.TextAlignCenter
+	return l
+}
+
+func entry(text, hint string) *widget.Entry {
+	e := widget.NewEntry()
+	e.SetPlaceHolder(hint)
+	e.SetText(text)
+	return e
+}
+
+// fixed gives an object a width and keeps its height.
+func fixed(w float32, o fyne.CanvasObject) fyne.CanvasObject {
+	return container.NewGridWrap(fyne.NewSize(w, o.MinSize().Height), o)
+}
+
+func sized(s float32, o fyne.CanvasObject) fyne.CanvasObject {
+	return container.NewGridWrap(fyne.NewSquareSize(s), o)
+}
+
+func padded(top, bottom, left, right float32, o fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(layout.NewCustomPaddedLayout(top, bottom, left, right), o)
+}
+
+// newList shows items, which may change at any time before a refresh.
+func newList[T any](items func() []T, create func() fyne.CanvasObject, set func(T, fyne.CanvasObject)) *widget.List {
+	l := widget.NewList(func() int { return len(items()) }, create, func(i widget.ListItemID, o fyne.CanvasObject) {
+		if all := items(); i < len(all) {
+			set(all[i], o)
+		}
+	})
+	l.HideSeparators = true
 	return l
 }
 
@@ -178,13 +216,13 @@ func (t *toggle) CreateRenderer() fyne.WidgetRenderer {
 		knob.Move(fyne.NewPos(x, y+gap))
 	}
 	r.paint = func() {
-		track.FillColor = themeColor(colorSwitchOff)
+		track.FillColor = theme.Color(colorSwitchOff)
 		if t.Checked {
-			track.FillColor = themeColor(theme.ColorNameSuccess)
+			track.FillColor = theme.Color(theme.ColorNameSuccess)
 		}
 		track.StrokeWidth = 0
 		if t.focused {
-			track.StrokeWidth, track.StrokeColor = 2, themeColor(theme.ColorNameFocus)
+			track.StrokeWidth, track.StrokeColor = 2, theme.Color(theme.ColorNameFocus)
 		}
 		r.layout(t.Size())
 	}
@@ -208,7 +246,6 @@ func newNavItem(icon navIcon, text string, onTap func()) *navItem {
 }
 
 func (n *navItem) Tapped(*fyne.PointEvent) { n.onTap() }
-func (n *navItem) Cursor() desktop.Cursor  { return desktop.DefaultCursor }
 
 func (n *navItem) setSelected(on bool) {
 	n.selected = on
@@ -232,12 +269,12 @@ func (n *navItem) CreateRenderer() fyne.WidgetRenderer {
 	r.paint = func() {
 		text.TextSize = theme.TextSize()
 		if n.selected {
-			bg.FillColor = themeColor(theme.ColorNamePrimary)
+			bg.FillColor = theme.Color(theme.ColorNamePrimary)
 			text.Color = color.White
 			icon.Resource = n.icon.dark
 		} else {
 			bg.FillColor = color.Transparent
-			text.Color = themeColor(theme.ColorNameForeground)
+			text.Color = theme.Color(theme.ColorNameForeground)
 			icon.Resource = n.icon.light
 			if fyne.CurrentApp().Settings().ThemeVariant() == theme.VariantDark {
 				icon.Resource = n.icon.dark
@@ -260,10 +297,6 @@ func newTile(icon fyne.Resource, title string) *tile {
 	v.TextStyle.Bold = true
 	return &tile{value: v, root: card(container.NewBorder(nil, nil, container.NewCenter(sized(26, widget.NewIcon(icon))), nil,
 		container.New(tight{}, v, caption(title))))}
-}
-
-func sized(s float32, o fyne.CanvasObject) fyne.CanvasObject {
-	return container.NewGridWrap(fyne.NewSquareSize(s), o)
 }
 
 // columns gives equal widths with a wider gap than the theme padding.

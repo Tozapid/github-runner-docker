@@ -12,7 +12,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -29,7 +28,10 @@ RUN apt-get update \
 USER runner
 `
 
-var fromRe = regexp.MustCompile(`(?im)^\s*FROM\s+\S`)
+var (
+	fromRe   = regexp.MustCompile(`(?im)^\s*FROM\s+\S`)
+	unsafeRe = regexp.MustCompile(`[^a-z0-9.-]+`) // for a file name
+)
 
 type imageMode int
 
@@ -43,37 +45,45 @@ const (
 // imageEdit chooses a runner image. A Dockerfile written here is kept in its own
 // directory next to the settings, so for the rest it is a usual file.
 type imageEdit struct {
-	u      *UI
-	modes  []imageMode
-	mode   imageMode
-	choice *widget.Select
-	name   *widget.Entry
-	path   string
-	file   *widget.Label
-	text   *widget.Entry
-	root   fyne.CanvasObject
-	// onChange is called when another image is chosen.
-	onChange func()
+	u        *UI
+	modes    []imageMode
+	mode     imageMode
+	choice   *widget.Select
+	name     *widget.Entry
+	path     string
+	file     *widget.Label
+	text     *widget.Entry
+	root     fyne.CanvasObject
+	onChange func() // another image is chosen
 }
+
+// commonImage is used in place of the name of a target, and cannot be one.
+const commonImage = "common image"
 
 func (u *UI) imagesDir() string { return filepath.Join(filepath.Dir(u.cfgPath), "images") }
 
 // dockerfilePath is the place of a Dockerfile written for a repository.
 func (u *UI) dockerfilePath(target string) string {
 	key := strings.ToLower(target)
-	readable := strings.Trim(regexp.MustCompile(`[^a-z0-9.-]+`).ReplaceAllString(key, "-"), ".-")
+	readable := strings.Trim(unsafeRe.ReplaceAllString(key, "-"), ".-")
 	return filepath.Join(u.imagesDir(), fmt.Sprintf("%s-%.3x", readable, sha256.Sum256([]byte(key))), "Dockerfile")
 }
 
-func writeDockerfile(path, text string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+// writeDockerfiles takes the texts by their paths.
+func writeDockerfiles(files map[string]string) error {
+	for path, text := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(strings.TrimRight(text, "\n")+"\n"), 0o600); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(path, []byte(strings.TrimRight(text, "\n")+"\n"), 0o600)
+	return nil
 }
 
 func newImageEdit(u *UI, image string, common bool) *imageEdit {
-	e := &imageEdit{u: u, modes: []imageMode{imageName, imageFile, imageText}, name: entry("", config.DefaultImage), file: ellipsis()}
+	e := &imageEdit{u: u, modes: []imageMode{imageName, imageFile, imageText}, name: entry("", config.DefaultImage), file: ellipsis(), onChange: func() {}}
 	titles := map[imageMode]string{
 		imageCommon: i18n.T("Common image"), imageName: i18n.T("Ready image"),
 		imageFile: i18n.T("Dockerfile on disk"), imageText: i18n.T("Write a Dockerfile"),
@@ -87,21 +97,7 @@ func newImageEdit(u *UI, image string, common bool) *imageEdit {
 	e.text.SetMinRowsVisible(9)
 	e.file.SetText(i18n.T("No file chosen"))
 
-	e.mode = imageName
-	switch {
-	case image == "" && common:
-		e.mode = imageCommon
-	case config.IsDockerfile(image) && strings.HasPrefix(image, u.imagesDir()+string(filepath.Separator)):
-		e.mode = imageText
-		if b, err := os.ReadFile(image); err == nil {
-			e.text.SetText(string(b))
-		}
-	case config.IsDockerfile(image):
-		e.mode = imageFile
-		e.setFile(image)
-	default:
-		e.name.SetText(image)
-	}
+	e.load(image, common)
 
 	browse := widget.NewButton(i18n.T("Choose…"), e.browse)
 	pages := map[imageMode]fyne.CanvasObject{
@@ -118,9 +114,9 @@ func newImageEdit(u *UI, image string, common bool) *imageEdit {
 			}
 		}
 	}
-	var options []string
-	for _, m := range e.modes {
-		options = append(options, titles[m])
+	options := make([]string, len(e.modes))
+	for i, m := range e.modes {
+		options[i] = titles[m]
 	}
 	e.choice = widget.NewSelect(options, nil)
 	e.choice.SetSelected(titles[e.mode])
@@ -133,15 +129,32 @@ func newImageEdit(u *UI, image string, common bool) *imageEdit {
 			e.name.SetText(config.DefaultImage)
 		}
 		show()
-		if e.onChange != nil {
-			e.onChange()
-		}
+		e.onChange()
 	}
 	show()
 	e.root = container.NewVBox(
 		setting(i18n.T("Runner image"), i18n.T("The environment in which jobs run"), fixed(320, e.choice)),
-		container.New(layout.NewCustomPaddedLayout(0, 4, 4, 0), container.NewStack(pages[imageName], pages[imageFile], pages[imageText])))
+		padded(0, 4, 4, 0, container.NewStack(pages[imageName], pages[imageFile], pages[imageText])))
 	return e
+}
+
+// load shows the image of the settings.
+func (e *imageEdit) load(image string, common bool) {
+	switch {
+	case image == "" && common:
+		e.mode = imageCommon
+	case !config.IsDockerfile(image):
+		e.mode = imageName
+		e.name.SetText(image)
+	case strings.HasPrefix(image, e.u.imagesDir()+string(filepath.Separator)):
+		e.mode = imageText
+		if b, err := os.ReadFile(image); err == nil {
+			e.text.SetText(string(b))
+		}
+	default:
+		e.mode = imageFile
+		e.setFile(image)
+	}
 }
 
 // template is the text to start with: the chosen file, if there is one.
@@ -174,9 +187,7 @@ func (e *imageEdit) browse() {
 	chosen := func(path string) {
 		if path != "" {
 			e.setFile(path)
-			if e.onChange != nil {
-				e.onChange()
-			}
+			e.onChange()
 		}
 	}
 	picker.Open(i18n.T("Choose a Dockerfile"), dir, func(path string, err error) {
@@ -237,9 +248,8 @@ func (e *imageEdit) summary() string {
 func (e *imageEdit) button(title func() string) fyne.CanvasObject {
 	b := widget.NewButtonWithIcon(shorten(e.summary()), theme.DocumentCreateIcon(), nil)
 	b.Alignment = widget.ButtonAlignLeading
-	update := func() { b.SetText(shorten(e.summary())) }
-	e.onChange = update
-	e.name.OnChanged = func(string) { update() }
+	e.onChange = func() { b.SetText(shorten(e.summary())) }
+	e.name.OnChanged = func(string) { e.onChange() }
 	b.OnTapped = func() {
 		d := dialog.NewCustom(title(), i18n.T("Done"), e.root, e.u.win)
 		d.Resize(fyne.NewSize(700, 0))

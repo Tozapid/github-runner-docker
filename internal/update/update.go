@@ -15,6 +15,9 @@ import (
 
 const repo = "Tozapid/github-runner-docker"
 
+// RepoURL is the page of the project.
+const RepoURL = "https://github.com/" + repo
+
 // ErrNoReleases: nothing is published yet.
 var ErrNoReleases = errors.New("no releases")
 
@@ -58,7 +61,7 @@ func latest(ctx context.Context, base string) (Release, error) {
 	if _, ok := parse(out.Tag); !ok {
 		return Release{}, fmt.Errorf("unexpected version %q", out.Tag)
 	}
-	return Release{Version: out.Tag, URL: "https://github.com/" + repo + "/releases/tag/" + out.Tag}, nil
+	return Release{Version: out.Tag, URL: RepoURL + "/releases/tag/" + out.Tag}, nil
 }
 
 type version struct {

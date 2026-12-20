@@ -35,28 +35,17 @@ func runnerLabels(extra []string) []string {
 }
 
 func hasLabel(labels []string, l string) bool {
-	for _, x := range labels {
-		if strings.EqualFold(x, l) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(labels, func(x string) bool { return strings.EqualFold(x, l) })
 }
 
 // countQueued counts queued jobs that a runner with these labels would accept.
 func countQueued(jobs []github.Job, labels []string) int {
 	n := 0
-next:
 	for _, j := range jobs {
-		if j.Status != "queued" || len(j.Labels) == 0 {
-			continue
+		foreign := func(l string) bool { return !hasLabel(labels, l) }
+		if j.Status == "queued" && len(j.Labels) > 0 && !slices.ContainsFunc(j.Labels, foreign) {
+			n++
 		}
-		for _, l := range j.Labels {
-			if !hasLabel(labels, l) {
-				continue next
-			}
-		}
-		n++
 	}
 	return n
 }

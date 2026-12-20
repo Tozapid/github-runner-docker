@@ -24,21 +24,21 @@ func (c *CLI) Build(ctx context.Context, dockerfile string, full bool) error {
 	if full {
 		args = append(args, "--no-cache")
 	}
-	if _, err := c.run(ctx, time.Hour, nil, append(args, filepath.Dir(dockerfile))...); err != nil {
+	if _, err := c.run(ctx, time.Hour, append(args, filepath.Dir(dockerfile))...); err != nil {
 		return err
 	}
 	// The previous build has no name now and would only take up space. It stays
 	// if it has another name or a container still uses it.
 	if now, err := c.imageID(ctx, tag); err == nil && old != "" && now != old {
-		tags, err := c.run(ctx, 15*time.Second, nil, "image", "inspect", "--format", "{{len .RepoTags}}", old)
+		tags, err := c.run(ctx, 15*time.Second, "image", "inspect", "--format", "{{len .RepoTags}}", old)
 		if err == nil && strings.TrimSpace(tags) == "0" {
-			_, _ = c.run(ctx, time.Minute, nil, "image", "rm", old)
+			_, _ = c.run(ctx, time.Minute, "image", "rm", old)
 		}
 	}
 	return nil
 }
 
 func (c *CLI) imageID(ctx context.Context, image string) (string, error) {
-	out, err := c.run(ctx, 15*time.Second, nil, "image", "inspect", "--format", "{{.Id}}", image)
+	out, err := c.run(ctx, 15*time.Second, "image", "inspect", "--format", "{{.Id}}", image)
 	return strings.TrimSpace(out), err
 }

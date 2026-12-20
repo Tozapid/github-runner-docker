@@ -10,10 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/tozapid/github-runner-docker/internal/engine"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/github-runner-docker/internal/jsonfile"
 )
 
 const (
@@ -40,7 +43,7 @@ func (t Target) IsOrg() bool { return t.Name != AllRepos && !strings.Contains(t.
 
 type Config struct {
 	Targets       []Target `json:"targets"`
-	Engine        string   `json:"engine"` // auto, docker, podman, nerdctl
+	Engine        string   `json:"engine"` // engine.Auto or one of engine.Names
 	Image         string   `json:"image"`  // a name, or the path of a Dockerfile to build
 	CPUs          string   `json:"cpus"`
 	Memory        string   `json:"memory"`
@@ -62,7 +65,7 @@ type Config struct {
 }
 
 func Default() Config {
-	return Config{Engine: "auto", Image: DefaultImage, PollSeconds: 15, StartOnLaunch: true, Notify: true, CheckUpdates: true, KeepAwake: true}
+	return Config{Engine: engine.Auto, Image: DefaultImage, PollSeconds: 15, StartOnLaunch: true, Notify: true, CheckUpdates: true, KeepAwake: true}
 }
 
 func (c Config) PollInterval() time.Duration { return time.Duration(c.PollSeconds) * time.Second }
@@ -117,9 +120,7 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	switch c.Engine {
-	case "auto", "docker", "podman", "nerdctl":
-	default:
+	if c.Engine != engine.Auto && !slices.Contains(engine.Names, c.Engine) {
 		return i18n.Errorf("unknown container engine “%s”", c.Engine)
 	}
 	if !validImage(c.Image) {
@@ -177,15 +178,4 @@ func Load(path string) (Config, error) {
 	return c, nil
 }
 
-// Save writes atomically, so a crash cannot leave a truncated file.
-func Save(path string, c Config) error {
-	b, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
+func Save(path string, c Config) error { return jsonfile.Save(path, c) }

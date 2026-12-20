@@ -34,17 +34,17 @@ func cacheVolume(target string, slot int) string {
 // to the user of the image first.
 func (c *CLI) prepareCache(ctx context.Context, s Spec) error {
 	v := cacheVolume(s.Target, s.CacheSlot)
-	if _, err := c.run(ctx, 15*time.Second, nil, "volume", "inspect", v); err == nil {
+	if _, err := c.run(ctx, 15*time.Second, "volume", "inspect", v); err == nil {
 		return nil
 	}
-	if _, err := c.run(ctx, 30*time.Second, nil, "volume", "create", "--label", labelCache+"=1", "--label", labelTarget+"="+s.Target, v); err != nil {
+	if _, err := c.run(ctx, 30*time.Second, "volume", "create", "--label", labelCache+"=1", "--label", labelTarget+"="+s.Target, v); err != nil {
 		return err
 	}
 	// Terraform fails if its directory does not exist.
-	_, err := c.run(ctx, 2*time.Minute, nil, "run", "--rm", "--user", "0", "--entrypoint", "/bin/sh", "-v", v+":"+cacheDir, s.Image, "-c",
+	_, err := c.run(ctx, 2*time.Minute, "run", "--rm", "--user", "0", "--entrypoint", "/bin/sh", "-v", v+":"+cacheDir, s.Image, "-c",
 		"mkdir -p "+cacheDir+"/terraform "+cacheDir+"/tools && chown -R runner "+cacheDir)
 	if err != nil {
-		_, _ = c.run(context.WithoutCancel(ctx), 30*time.Second, nil, "volume", "rm", v) // not to be taken for a ready one
+		_, _ = c.run(context.WithoutCancel(ctx), 30*time.Second, "volume", "rm", v) // not to be taken for a ready one
 	}
 	return err
 }
@@ -54,13 +54,13 @@ func (c *CLI) prepareCache(ctx context.Context, s Spec) error {
 func (c *CLI) ClearCache(ctx context.Context) (int, error) { return c.clearCache(ctx, labelCache+"=1") }
 
 func (c *CLI) clearCache(ctx context.Context, label string) (int, error) {
-	out, err := c.run(ctx, 30*time.Second, nil, "volume", "ls", "-q", "--filter", "label="+label)
+	out, err := c.run(ctx, 30*time.Second, "volume", "ls", "-q", "--filter", "label="+label)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
-	for _, v := range strings.Fields(out) {
-		if _, err := c.run(ctx, time.Minute, nil, "volume", "rm", v); err == nil {
+	for v := range strings.FieldsSeq(out) {
+		if _, err := c.run(ctx, time.Minute, "volume", "rm", v); err == nil {
 			n++
 		}
 	}

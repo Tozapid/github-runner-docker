@@ -7,7 +7,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -34,7 +33,7 @@ func newStatsTab(store *stats.Store) *statsTab {
 	note := caption(i18n.T("Only jobs of the runners of this application are counted. Minutes are rounded up for each job, as GitHub does for its own runners."))
 	note.Wrapping = fyne.TextWrapWord
 	t.root = container.NewBorder(
-		container.NewVBox(bold(i18n.F("Last %d days", statsDays)), tiles, container.New(layout.NewCustomPaddedLayout(6, 0, 0, 0), bold(i18n.T("Jobs per day")))),
+		container.NewVBox(bold(i18n.F("Last %d days", statsDays)), tiles, padded(6, 0, 0, 0, bold(i18n.T("Jobs per day")))),
 		note, nil, nil,
 		card(container.NewBorder(t.most, container.NewBorder(nil, nil, t.from, caption(i18n.T("Today"))), nil, nil, t.chart)))
 	t.refresh()
@@ -102,10 +101,10 @@ func (c *barChart) CreateRenderer() fyne.WidgetRenderer {
 		base.Move(fyne.NewPos(pad, h))
 	}
 	r.paint = func() {
-		base.FillColor = themeColor(theme.ColorNameSeparator)
+		base.FillColor = theme.Color(theme.ColorNameSeparator)
 		for i := range good {
-			good[i].FillColor = themeColor(theme.ColorNamePrimary)
-			bad[i].FillColor = themeColor(theme.ColorNameError)
+			good[i].FillColor = theme.Color(theme.ColorNamePrimary)
+			bad[i].FillColor = theme.Color(theme.ColorNameError)
 		}
 		r.layout(c.Size())
 	}

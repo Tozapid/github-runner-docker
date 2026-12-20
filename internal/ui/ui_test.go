@@ -166,18 +166,49 @@ func TestLogExcerpt(t *testing.T) {
 }
 
 func TestRunControl(t *testing.T) {
-	u := &UI{cfg: config.Default(), app: test.NewApp()}
-	u.mgr = manager.New(u.cfg, nil, func(manager.Snapshot) {}, func(manager.Event) {})
-	u.build()
 	for want, r := range map[string]github.Run{
 		"Cancel run":    {Status: "in_progress"},
 		"Re-run failed": {Status: "completed", Conclusion: "failure"},
 		"Re-run":        {Status: "completed", Conclusion: "success"},
 	} {
-		u.runs.setControl(&r)
-		if u.runs.again.Text != want || !u.runs.again.Visible() {
-			t.Errorf("%+v: %q", r, u.runs.again.Text)
+		if got, question, _ := controlOf(nil, r); got != want || question == "" {
+			t.Errorf("%+v: %q, %q", r, got, question)
 		}
+	}
+}
+
+// The manager must be able to go on while the interface is stuck.
+func TestUIQueue(t *testing.T) {
+	release, got := make(chan struct{}), make(chan int, 3)
+	do := newUIQueue(func(f func()) { <-release; f() })
+	for i := range 3 {
+		do(func() { got <- i })
+	}
+	close(release)
+	for i := range 3 {
+		if n := <-got; n != i {
+			t.Fatal("wrong order")
+		}
+	}
+}
+
+func TestTargetList(t *testing.T) {
+	u := &UI{app: test.NewApp(), cfgPath: filepath.Join(t.TempDir(), "config.json")}
+	l := newTargetList(u, []config.Target{{Name: "me/app", Warm: 1, Cold: 3, Labels: []string{"gpu", "big"}}, {Name: config.AllRepos, Cold: 4}})
+	l.add(config.Target{}) // left empty
+	rows := l.filled()
+	if len(rows) != 2 {
+		t.Fatal(len(rows))
+	}
+	if x, err := rows[0].target(); err != nil || x.Name != "me/app" || x.Warm != 1 || x.Cold != 3 || len(x.Labels) != 2 {
+		t.Fatal(x, err)
+	}
+	if x, err := rows[1].target(); err != nil || x.Name != config.AllRepos || x.Warm != 0 || x.Cold != 4 {
+		t.Fatal(x, err)
+	}
+	rows[0].warm.SetText("many")
+	if _, err := rows[0].target(); err == nil {
+		t.Fatal("not a number")
 	}
 }
 
@@ -193,7 +224,7 @@ func TestAbout(t *testing.T) {
 	if u.about != nil {
 		t.Fatal("cannot be opened again")
 	}
-	if got := link("x", repoURL).URL.String(); got != repoURL {
+	if got := link("x", update.RepoURL).URL.String(); got != update.RepoURL {
 		t.Fatal(got)
 	}
 }
@@ -226,7 +257,7 @@ func TestImageEdit(t *testing.T) {
 	if u.dockerfilePath("a/b") == u.dockerfilePath("a-b") || !strings.HasPrefix(u.dockerfilePath(config.AllRepos), u.imagesDir()) {
 		t.Fatal(u.dockerfilePath("a/b"), u.dockerfilePath(config.AllRepos))
 	}
-	if err := writeDockerfile(path, files[path]); err != nil {
+	if err := writeDockerfiles(files); err != nil {
 		t.Fatal(err)
 	}
 	if e = newImageEdit(u, path, true); e.mode != imageText || e.text.Text != dockerfileTemplate {

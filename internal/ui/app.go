@@ -4,10 +4,12 @@ package ui
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -15,7 +17,6 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -33,10 +34,9 @@ import (
 )
 
 const (
-	appID     = "com.tozapid.githubrunnerdocker"
-	appName   = "GitHub Runner Docker"
-	maxEvents = 500
-
+	appID      = "com.tozapid.githubrunnerdocker"
+	appName    = "GitHub Runner Docker"
+	maxEvents  = 500
 	maxLogSize = 5 << 20
 )
 
@@ -85,7 +85,6 @@ func Run(version, clientID string, icon []byte, hidden bool) error {
 	if err != nil {
 		return err
 	}
-	logPath := filepath.Join(dir, "app.log")
 	u := &UI{cfgPath: filepath.Join(dir, "config.json"), version: version, clientID: clientID, icon: fyne.NewStaticResource("Icon.png", icon)}
 	show := make(chan struct{}, 1)
 	first, err := instance.Acquire(dir, func() {
@@ -101,12 +100,7 @@ func Run(version, clientID string, icon []byte, hidden bool) error {
 		return nil
 	}
 
-	// Keep one previous log, so the files cannot grow without limit.
-	if fi, err := os.Stat(logPath); err == nil && fi.Size() > maxLogSize {
-		_ = os.Rename(logPath, logPath+".old")
-	}
-	u.log, _ = os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-
+	u.log = openLog(filepath.Join(dir, "app.log"))
 	cfg, cfgErr := config.Load(u.cfgPath)
 	if cfgErr != nil {
 		cfg.StartOnLaunch = false // do not act on settings the user did not choose
@@ -114,32 +108,28 @@ func Run(version, clientID string, icon []byte, hidden bool) error {
 	u.cfg = cfg
 	u.app = app.NewWithID(appID)
 	u.app.Settings().SetTheme(appTheme{})
+	do := newUIQueue(fyne.Do)
 	u.mgr = manager.New(cfg, detect,
-		func(s manager.Snapshot) { fyne.Do(func() { u.setSnapshot(s) }) },
-		func(e manager.Event) { fyne.Do(func() { u.addEvent(e) }) })
+		func(s manager.Snapshot) { do(func() { u.setSnapshot(s) }) },
+		func(e manager.Event) { do(func() { u.addEvent(e) }) })
 	u.mgr.Power = &computer{}
 	var statsErr error
 	u.stats, statsErr = stats.Open(filepath.Join(dir, "stats.json"))
 	u.mgr.OnJob = func(j stats.Job) {
 		err := u.stats.Add(j)
-		fyne.Do(func() {
+		do(func() {
 			u.statsPage.refresh()
-			if err != nil {
-				u.addEvent(manager.Event{Time: time.Now(), Error: true, Text: err.Error()})
-			}
+			u.logError(err)
 		})
 	}
 	u.build()
-	if statsErr != nil {
-		u.addEvent(manager.Event{Time: time.Now(), Error: true, Text: statsErr.Error()})
-	}
+	u.logError(statsErr)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	loopDone := make(chan struct{})
 	u.app.Lifecycle().SetOnStarted(func() {
 		if !hidden {
-			installGlass(u.win)
-			u.glass = true
+			u.ensureGlass()
 		}
 		go func() {
 			defer close(loopDone)
@@ -167,13 +157,62 @@ func Run(version, clientID string, icon []byte, hidden bool) error {
 	// The window is closed already; take idle runners off GitHub.
 	dctx, dcancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer dcancel()
-	u.mgr.Drain(dctx)
-	cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		u.mgr.Drain(dctx)
+		cancel()
+		<-loopDone
+	}()
 	select {
-	case <-loopDone:
+	case <-done:
 	case <-dctx.Done():
 	}
 	return nil
+}
+
+// newUIQueue passes functions to do, in order, without ever waiting for them.
+// When the application quits, fyne.Do runs a function in place, and a change of
+// the tray menu then waits for the main thread. The manager must not wait with
+// it: the main thread waits for the manager.
+func newUIQueue(do func(func())) func(func()) {
+	var (
+		mu      sync.Mutex
+		queue   []func()
+		working bool
+	)
+	work := func() {
+		for {
+			mu.Lock()
+			if len(queue) == 0 {
+				working = false
+				mu.Unlock()
+				return
+			}
+			f := queue[0]
+			queue = queue[1:]
+			mu.Unlock()
+			do(f)
+		}
+	}
+	return func(f func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		queue = append(queue, f)
+		if !working {
+			working = true
+			go work()
+		}
+	}
+}
+
+// openLog keeps one previous log, so the files cannot grow without limit.
+func openLog(path string) *os.File {
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLogSize {
+		_ = os.Rename(path, path+".old")
+	}
+	f, _ := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	return f
 }
 
 // computer is the manager.Power of this computer.
@@ -211,9 +250,8 @@ func (u *UI) build() {
 	u.win.Resize(fyne.NewSize(1060, 700))
 	u.status = caption("")
 	u.status.Truncation = fyne.TextTruncateEllipsis
-	u.title = widget.NewLabel("")
+	u.title = bold("")
 	u.title.SizeName = theme.SizeNameHeadingText
-	u.title.TextStyle.Bold = true
 	u.user = caption("")
 	u.toggle = widget.NewButtonWithIcon(i18n.T("Pause"), theme.MediaPauseIcon(), func() { u.mgr.SetEnabled(!u.snap.Enabled) })
 	refresh := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), u.mgr.Wake)
@@ -234,7 +272,7 @@ func (u *UI) build() {
 	}
 	u.updateButton = u.newUpdateButton()
 	side := container.NewBorder(nil, container.NewVBox(u.updateButton, container.New(tight{}, u.user, caption(u.version))), nil, nil, navBox)
-	var sidebar fyne.CanvasObject = container.New(layout.NewCustomPaddedLayout(top, sidebarInset+6, sidebarInset+10, sidebarInset+10), side)
+	sidebar := padded(top, sidebarInset+6, sidebarInset+10, sidebarInset+10, side)
 	if !hasGlass {
 		sidebar = container.NewStack(newSurface(colorSidebar, "", 0), sidebar)
 	}
@@ -248,8 +286,8 @@ func (u *UI) build() {
 		headerTop = 40
 	}
 	content := container.NewStack(newSurface(colorContent, "", 0),
-		container.New(layout.NewCustomPaddedLayout(headerTop, 14, 18, 18),
-			container.NewBorder(container.New(layout.NewCustomPaddedLayout(0, 8, 0, 0), header), nil, nil, nil, container.NewStack(u.pages...))))
+		padded(headerTop, 14, 18, 18,
+			container.NewBorder(padded(0, 8, 0, 0, header), nil, nil, nil, container.NewStack(u.pages...))))
 	u.win.SetContent(container.New(splitLayout{}, sidebar, content))
 	if _, ok := u.app.(desktop.App); ok {
 		u.win.SetCloseIntercept(u.win.Hide)
@@ -294,11 +332,16 @@ func (u *UI) selectPage(n int) {
 
 func (u *UI) show() {
 	u.win.Show()
+	u.ensureGlass()
+	u.win.RequestFocus()
+}
+
+// ensureGlass needs a window that is shown.
+func (u *UI) ensureGlass() {
 	if !u.glass {
 		u.glass = true
 		installGlass(u.win)
 	}
-	u.win.RequestFocus()
 }
 
 func (u *UI) setSnapshot(s manager.Snapshot) {
@@ -375,16 +418,28 @@ func (u *UI) updateTray() {
 		d.SetSystemTrayIcon(icon)
 	}
 
-	line := []rune(statusLine(s))
+	// Rebuilding closes an open menu, so do it only when something changed.
+	items := u.trayItems()
+	key := ""
+	for _, i := range items {
+		key += i.Label + "\n"
+	}
+	if key != u.trayKey {
+		u.trayKey = key
+		d.SetSystemTrayMenu(fyne.NewMenu(appName, items...))
+	}
+}
+
+func (u *UI) trayItems() []*fyne.MenuItem {
+	line := []rune(statusLine(u.snap))
 	if len(line) > 70 {
 		line = append(line[:69], '…')
 	}
 	info := fyne.NewMenuItem(string(line), nil)
 	info.Disabled = true
 	items := []*fyne.MenuItem{info, fyne.NewMenuItemSeparator()}
-	key := string(line)
 	shown := 0
-	for _, r := range s.Runs {
+	for _, r := range u.snap.Runs {
 		if shown == 5 {
 			break
 		}
@@ -392,35 +447,26 @@ func (u *UI) updateTray() {
 			continue
 		}
 		shown++
-		label := fmt.Sprintf("%s %s: %s #%d", runMark(r.Status, r.Conclusion), r.Repo, r.Name, r.Number)
-		key += "|" + label
-		items = append(items, fyne.NewMenuItem(label, func() { u.open(r.URL) }))
+		_, mark := statusLook(r.Status, r.Conclusion)
+		items = append(items, fyne.NewMenuItem(fmt.Sprintf("%s %s: %s #%d", mark, r.Repo, r.Name, r.Number), func() { u.open(r.URL) }))
 	}
 	if shown > 0 {
 		items = append(items, fyne.NewMenuItemSeparator())
 	}
 	if u.release.Version != "" {
-		key += u.release.Version
 		items = append(items, fyne.NewMenuItem(i18n.F("Download %s", u.release.Version), func() { u.open(u.release.URL) }), fyne.NewMenuItemSeparator())
 	}
 	toggle := i18n.T("Start runners")
-	if s.Enabled {
+	if u.snap.Enabled {
 		toggle = i18n.T("Pause runners")
 	}
-	key += toggle
-	// Rebuilding closes an open menu, so do it only when something changed.
-	if key == u.trayKey {
-		return
-	}
-	u.trayKey = key
 	quit := fyne.NewMenuItem(i18n.T("Quit"), u.app.Quit)
 	quit.IsQuit = true
-	items = append(items,
+	return append(items,
 		fyne.NewMenuItem(toggle, func() { u.mgr.SetEnabled(!u.snap.Enabled) }),
 		fyne.NewMenuItem(i18n.T("Open window"), u.show),
 		fyne.NewMenuItem(i18n.T("About"), u.showAbout),
 		fyne.NewMenuItemSeparator(), quit)
-	d.SetSystemTrayMenu(fyne.NewMenu(appName, items...))
 }
 
 func (u *UI) addEvent(e manager.Event) {
@@ -437,6 +483,12 @@ func (u *UI) addEvent(e manager.Event) {
 	}
 }
 
+func (u *UI) logError(err error) {
+	if err != nil {
+		u.addEvent(manager.Event{Time: time.Now(), Error: true, Text: err.Error()})
+	}
+}
+
 func (u *UI) open(link string) {
 	if p, err := url.Parse(link); err == nil && p.Scheme == "https" {
 		_ = u.app.OpenURL(p)
@@ -450,9 +502,7 @@ func (u *UI) restoreToken() {
 	}
 	token, err := secret.Load()
 	if err != nil {
-		fyne.Do(func() {
-			u.addEvent(manager.Event{Time: time.Now(), Error: true, Text: i18n.F("The password store is not available: %v", err)})
-		})
+		fyne.Do(func() { u.logError(i18n.Errorf("The password store is not available: %w", err)) })
 	}
 	if token == "" {
 		fyne.Do(func() { u.selectPage(pageSettings) })
@@ -473,7 +523,7 @@ func (u *UI) fetchLogin(c *github.Client) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		login, err := c.User(ctx)
 		cancel()
-		if err == nil || github.IsStatus(err, 401) {
+		if err == nil || github.IsStatus(err, http.StatusUnauthorized) {
 			fyne.Do(func() {
 				if u.gh == c {
 					u.login = login

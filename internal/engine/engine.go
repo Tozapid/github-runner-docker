@@ -28,6 +28,12 @@ const (
 	labelCache   = labelManaged + ".cache"
 )
 
+// Auto means the first engine of Names that responds.
+const Auto = "auto"
+
+// Names are the supported engines.
+var Names = []string{"docker", "podman", "nerdctl"}
+
 // Spec describes a runner container.
 type Spec struct {
 	Name         string
@@ -60,28 +66,32 @@ type CLI struct {
 	path string
 }
 
-// FindTool looks in PATH and in usual install locations: applications started
-// from Finder or a desktop menu get a minimal PATH.
-func FindTool(name string) (string, error) {
-	if p, err := exec.LookPath(name); err == nil {
-		return p, nil
-	}
-	home, _ := os.UserHomeDir()
-	dirs := []string{
-		"/opt/homebrew/bin", "/usr/local/bin", "/opt/podman/bin",
-		"/Applications/Docker.app/Contents/Resources/bin",
-		filepath.Join(home, ".docker/bin"), filepath.Join(home, ".orbstack/bin"),
-		filepath.Join(home, ".rd/bin"), filepath.Join(home, ".local/bin"),
-	}
+// toolDirs are usual install locations: applications started from Finder or a
+// desktop menu get a minimal PATH.
+func toolDirs() []string {
 	if runtime.GOOS == "windows" {
 		pf := os.Getenv("ProgramFiles")
-		dirs = []string{
+		return []string{
 			filepath.Join(pf, "Docker", "Docker", "resources", "bin"),
 			filepath.Join(pf, "RedHat", "Podman"),
 			filepath.Join(pf, "GitHub CLI"),
 		}
 	}
-	for _, d := range dirs {
+	home, _ := os.UserHomeDir()
+	return []string{
+		"/opt/homebrew/bin", "/usr/local/bin", "/opt/podman/bin",
+		"/Applications/Docker.app/Contents/Resources/bin",
+		filepath.Join(home, ".docker/bin"), filepath.Join(home, ".orbstack/bin"),
+		filepath.Join(home, ".rd/bin"), filepath.Join(home, ".local/bin"),
+	}
+}
+
+// FindTool looks in PATH and in usual install locations.
+func FindTool(name string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	for _, d := range toolDirs() {
 		if p, err := exec.LookPath(filepath.Join(d, name)); err == nil {
 			return p, nil
 		}
@@ -89,12 +99,11 @@ func FindTool(name string) (string, error) {
 	return "", i18n.Errorf("%s not found", name)
 }
 
-// Detect returns the requested engine, or the first one that responds if name
-// is "auto".
+// Detect returns the requested engine. name may be Auto.
 func Detect(ctx context.Context, name string) (*CLI, error) {
 	names := []string{name}
-	if name == "auto" || name == "" {
-		names = []string{"docker", "podman", "nerdctl"}
+	if name == Auto || name == "" {
+		names = Names
 	}
 	var errs []error
 	for _, n := range names {
@@ -110,16 +119,23 @@ func Detect(ctx context.Context, name string) (*CLI, error) {
 	return nil, i18n.Errorf("the container engine is not available: %w", errors.Join(errs...))
 }
 
-// Command prepares a CLI call that can find credential helpers next to the tool.
+// Command prepares a CLI call that can find credential helpers. They may be in
+// another place than the tool, for example with Docker both from Homebrew and
+// from Docker Desktop.
 func Command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = append(os.Environ(), "PATH="+os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Dir(path))
+	dirs := append([]string{os.Getenv("PATH"), filepath.Dir(path)}, toolDirs()...)
+	cmd.Env = append(os.Environ(), "PATH="+strings.Join(dirs, string(os.PathListSeparator)))
 	cmd.WaitDelay = 2 * time.Second
 	hideWindow(cmd)
 	return cmd
 }
 
-func (c *CLI) run(ctx context.Context, timeout time.Duration, env []string, args ...string) (string, error) {
+func (c *CLI) run(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
+	return c.runEnv(ctx, timeout, nil, args...)
+}
+
+func (c *CLI) runEnv(ctx context.Context, timeout time.Duration, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := Command(ctx, c.path, args...)
@@ -140,17 +156,17 @@ func (c *CLI) run(ctx context.Context, timeout time.Duration, env []string, args
 }
 
 func (c *CLI) Ping(ctx context.Context) error {
-	_, err := c.run(ctx, 15*time.Second, nil, "ps", "-q")
+	_, err := c.run(ctx, 15*time.Second, "ps", "-q")
 	return err
 }
 
 func (c *CLI) Pull(ctx context.Context, image string) error {
-	_, err := c.run(ctx, 30*time.Minute, nil, "pull", "-q", image)
+	_, err := c.run(ctx, 30*time.Minute, "pull", "-q", image)
 	return err
 }
 
 func (c *CLI) HasImage(ctx context.Context, image string) bool {
-	_, err := c.run(ctx, 15*time.Second, nil, "image", "inspect", image)
+	_, err := c.imageID(ctx, image)
 	return err == nil
 }
 
@@ -194,12 +210,12 @@ func (c *CLI) Run(ctx context.Context, s Spec) error {
 			return err
 		}
 	}
-	_, err := c.run(ctx, 2*time.Minute, []string{jitEnv + "=" + s.JITConfig}, runArgs(s, time.Now())...)
+	_, err := c.runEnv(ctx, 2*time.Minute, []string{jitEnv + "=" + s.JITConfig}, runArgs(s, time.Now())...)
 	return err
 }
 
 func (c *CLI) List(ctx context.Context) ([]Container, error) {
-	out, err := c.run(ctx, 30*time.Second, nil, "ps", "-aq", "--filter", "label="+labelManaged+"=1")
+	out, err := c.run(ctx, 30*time.Second, "ps", "-aq", "--filter", "label="+labelManaged+"=1")
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +225,7 @@ func (c *CLI) List(ctx context.Context) ([]Container, error) {
 	}
 	// A container may vanish between the two calls. The CLI then fails but
 	// still prints the others.
-	out, err = c.run(ctx, 30*time.Second, nil, append([]string{"inspect"}, ids...)...)
+	out, err = c.run(ctx, 30*time.Second, append([]string{"inspect"}, ids...)...)
 	list, perr := parseInspect([]byte(out))
 	if perr != nil {
 		return nil, errors.Join(err, perr)
@@ -259,6 +275,6 @@ func (c *CLI) Logs(ctx context.Context, id string, lines int) (string, error) {
 
 func (c *CLI) Remove(ctx context.Context, id string) error {
 	// -v also removes anonymous volumes, otherwise they pile up.
-	_, err := c.run(ctx, time.Minute, nil, "rm", "-f", "-v", id)
+	_, err := c.run(ctx, time.Minute, "rm", "-f", "-v", id)
 	return err
 }

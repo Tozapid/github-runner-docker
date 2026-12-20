@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/tozapid/github-runner-docker/internal/jsonfile"
 )
 
 const (
@@ -90,20 +93,8 @@ func (s *Store) Add(j Job) error {
 	sum.add(d)
 	s.days[key] = sum
 	oldest := j.Finished.AddDate(0, 0, -keepDays).Local().Format(dayKey)
-	for k := range s.days {
-		if k < oldest {
-			delete(s.days, k)
-		}
-	}
-	b, err := json.MarshalIndent(s.days, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	maps.DeleteFunc(s.days, func(day string, _ Day) bool { return day < oldest })
+	return jsonfile.Save(s.path, s.days)
 }
 
 // Last returns n days up to now, the oldest first, and their sum.
