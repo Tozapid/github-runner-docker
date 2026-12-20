@@ -66,28 +66,32 @@ type CLI struct {
 	path string
 }
 
-// FindTool looks in PATH and in usual install locations: applications started
-// from Finder or a desktop menu get a minimal PATH.
-func FindTool(name string) (string, error) {
-	if p, err := exec.LookPath(name); err == nil {
-		return p, nil
-	}
-	home, _ := os.UserHomeDir()
-	dirs := []string{
-		"/opt/homebrew/bin", "/usr/local/bin", "/opt/podman/bin",
-		"/Applications/Docker.app/Contents/Resources/bin",
-		filepath.Join(home, ".docker/bin"), filepath.Join(home, ".orbstack/bin"),
-		filepath.Join(home, ".rd/bin"), filepath.Join(home, ".local/bin"),
-	}
+// toolDirs are usual install locations: applications started from Finder or a
+// desktop menu get a minimal PATH.
+func toolDirs() []string {
 	if runtime.GOOS == "windows" {
 		pf := os.Getenv("ProgramFiles")
-		dirs = []string{
+		return []string{
 			filepath.Join(pf, "Docker", "Docker", "resources", "bin"),
 			filepath.Join(pf, "RedHat", "Podman"),
 			filepath.Join(pf, "GitHub CLI"),
 		}
 	}
-	for _, d := range dirs {
+	home, _ := os.UserHomeDir()
+	return []string{
+		"/opt/homebrew/bin", "/usr/local/bin", "/opt/podman/bin",
+		"/Applications/Docker.app/Contents/Resources/bin",
+		filepath.Join(home, ".docker/bin"), filepath.Join(home, ".orbstack/bin"),
+		filepath.Join(home, ".rd/bin"), filepath.Join(home, ".local/bin"),
+	}
+}
+
+// FindTool looks in PATH and in usual install locations.
+func FindTool(name string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	for _, d := range toolDirs() {
 		if p, err := exec.LookPath(filepath.Join(d, name)); err == nil {
 			return p, nil
 		}
@@ -115,10 +119,13 @@ func Detect(ctx context.Context, name string) (*CLI, error) {
 	return nil, i18n.Errorf("the container engine is not available: %w", errors.Join(errs...))
 }
 
-// Command prepares a CLI call that can find credential helpers next to the tool.
+// Command prepares a CLI call that can find credential helpers. They may be in
+// another place than the tool, for example with Docker both from Homebrew and
+// from Docker Desktop.
 func Command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = append(os.Environ(), "PATH="+os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Dir(path))
+	dirs := append([]string{os.Getenv("PATH"), filepath.Dir(path)}, toolDirs()...)
+	cmd.Env = append(os.Environ(), "PATH="+strings.Join(dirs, string(os.PathListSeparator)))
 	cmd.WaitDelay = 2 * time.Second
 	hideWindow(cmd)
 	return cmd

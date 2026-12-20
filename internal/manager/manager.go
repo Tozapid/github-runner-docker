@@ -281,9 +281,10 @@ func (m *Manager) Loop(ctx context.Context) {
 
 func (m *Manager) tick(ctx context.Context) {
 	m.mu.Lock()
-	e := env{cfg: m.cfg, gh: m.gh, enabled: m.enabled && !m.draining, fresh: map[string]repoScan{}}
+	e := env{cfg: m.cfg, gh: m.gh, enabled: m.enabled, fresh: map[string]repoScan{}}
+	draining := m.draining
 	m.mu.Unlock()
-	if e.gh == nil {
+	if e.gh == nil || draining {
 		m.keepAwake(false)
 		return
 	}

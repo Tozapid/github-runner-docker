@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -107,15 +108,16 @@ func Run(version, clientID string, icon []byte, hidden bool) error {
 	u.cfg = cfg
 	u.app = app.NewWithID(appID)
 	u.app.Settings().SetTheme(appTheme{})
+	do := newUIQueue(fyne.Do)
 	u.mgr = manager.New(cfg, detect,
-		func(s manager.Snapshot) { fyne.Do(func() { u.setSnapshot(s) }) },
-		func(e manager.Event) { fyne.Do(func() { u.addEvent(e) }) })
+		func(s manager.Snapshot) { do(func() { u.setSnapshot(s) }) },
+		func(e manager.Event) { do(func() { u.addEvent(e) }) })
 	u.mgr.Power = &computer{}
 	var statsErr error
 	u.stats, statsErr = stats.Open(filepath.Join(dir, "stats.json"))
 	u.mgr.OnJob = func(j stats.Job) {
 		err := u.stats.Add(j)
-		fyne.Do(func() {
+		do(func() {
 			u.statsPage.refresh()
 			u.logError(err)
 		})
@@ -155,13 +157,53 @@ func Run(version, clientID string, icon []byte, hidden bool) error {
 	// The window is closed already; take idle runners off GitHub.
 	dctx, dcancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer dcancel()
-	u.mgr.Drain(dctx)
-	cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		u.mgr.Drain(dctx)
+		cancel()
+		<-loopDone
+	}()
 	select {
-	case <-loopDone:
+	case <-done:
 	case <-dctx.Done():
 	}
 	return nil
+}
+
+// newUIQueue passes functions to do, in order, without ever waiting for them.
+// When the application quits, fyne.Do runs a function in place, and a change of
+// the tray menu then waits for the main thread. The manager must not wait with
+// it: the main thread waits for the manager.
+func newUIQueue(do func(func())) func(func()) {
+	var (
+		mu      sync.Mutex
+		queue   []func()
+		working bool
+	)
+	work := func() {
+		for {
+			mu.Lock()
+			if len(queue) == 0 {
+				working = false
+				mu.Unlock()
+				return
+			}
+			f := queue[0]
+			queue = queue[1:]
+			mu.Unlock()
+			do(f)
+		}
+	}
+	return func(f func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		queue = append(queue, f)
+		if !working {
+			working = true
+			go work()
+		}
+	}
 }
 
 // openLog keeps one previous log, so the files cannot grow without limit.

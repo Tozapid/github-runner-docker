@@ -177,6 +177,21 @@ func TestRunControl(t *testing.T) {
 	}
 }
 
+// The manager must be able to go on while the interface is stuck.
+func TestUIQueue(t *testing.T) {
+	release, got := make(chan struct{}), make(chan int, 3)
+	do := newUIQueue(func(f func()) { <-release; f() })
+	for i := range 3 {
+		do(func() { got <- i })
+	}
+	close(release)
+	for i := range 3 {
+		if n := <-got; n != i {
+			t.Fatal("wrong order")
+		}
+	}
+}
+
 func TestTargetList(t *testing.T) {
 	u := &UI{app: test.NewApp(), cfgPath: filepath.Join(t.TempDir(), "config.json")}
 	l := newTargetList(u, []config.Target{{Name: "me/app", Warm: 1, Cold: 3, Labels: []string{"gpu", "big"}}, {Name: config.AllRepos, Cold: 4}})
