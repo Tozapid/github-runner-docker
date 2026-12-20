@@ -1,4 +1,4 @@
-module github.com/tozapid/github-runner-docker
+module github.com/tozapid/runpier
 
 go 1.27.5
 

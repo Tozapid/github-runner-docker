@@ -62,7 +62,7 @@ func card(content fyne.CanvasObject) fyne.CanvasObject {
 	return container.NewStack(newSurface(colorCard, colorCardEdge, 12), padded(6, 6, 8, 8, content))
 }
 
-// group is a titled card with separated rows, like in System Settings.
+// group is a card, with separated rows and an optional title, like in System Settings.
 func group(title string, rows ...fyne.CanvasObject) fyne.CanvasObject {
 	box := container.NewVBox()
 	for i, r := range rows {
@@ -70,6 +70,9 @@ func group(title string, rows ...fyne.CanvasObject) fyne.CanvasObject {
 			box.Add(widget.NewSeparator())
 		}
 		box.Add(r)
+	}
+	if title == "" {
+		return padded(0, 10, 0, 0, card(box))
 	}
 	return padded(0, 10, 0, 0, container.NewVBox(bold(title), card(box)))
 }

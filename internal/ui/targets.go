@@ -10,59 +10,64 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
-// targetList edits config.Targets.
+// targetList edits those of config.Targets that belong to the host.
 type targetList struct {
 	u    *UI
+	host core.Host
 	rows []*targetRow
 	box  *fyne.Container // of the rows
 	root fyne.CanvasObject
 }
 
 type targetRow struct {
-	all                      bool // config.AllRepos
+	all                      bool // config.AllRepos or config.WholeGitLab: no name to enter
 	name, warm, cold, labels *lineEntry
 	image                    *imageEdit
 }
 
-func newTargetList(u *UI, targets []config.Target) *targetList {
-	l := &targetList{u: u, box: container.NewVBox()}
+func newTargetList(u *UI, h core.Host, targets []config.Target) *targetList {
+	l := &targetList{u: u, host: h, box: container.NewVBox()}
 	for _, t := range targets {
-		l.add(t)
+		if core.HostOf(t.Name) == h {
+			l.add(t)
+		}
 	}
-	if len(targets) == 0 {
-		l.add(config.Target{Warm: 1, Cold: 2})
+	if len(l.rows) == 0 {
+		l.add(config.Target{Name: h.Prefix(), Warm: 1, Cold: 2})
 	}
+	buttons := container.NewHBox(widget.NewButtonWithIcon(i18n.T("Add"), theme.ContentAddIcon(), func() { l.add(config.Target{Name: h.Prefix(), Warm: 1}) }))
+	buttons.Add(widget.NewButtonWithIcon(core.AllTitle(h), theme.ContentAddIcon(), func() {
+		if !slices.ContainsFunc(l.rows, func(r *targetRow) bool { return r.all }) {
+			l.add(config.Target{Name: h.Prefix() + config.AllRepos, Warm: int(h), Cold: 2}) // warm only for GitLab
+		}
+	}))
 	l.root = container.NewVBox(
-		targetLine(caption(i18n.T("Repository")), caption(i18n.T("Warm")), caption(i18n.T("Cold")), caption(i18n.T("Labels")), caption(i18n.T("Image")), caption("")),
-		l.box,
-		container.NewHBox(
-			widget.NewButtonWithIcon(i18n.T("Add"), theme.ContentAddIcon(), func() { l.add(config.Target{Warm: 1}) }),
-			widget.NewButtonWithIcon(core.AllReposTitle(), theme.ContentAddIcon(), func() {
-				if !slices.ContainsFunc(l.rows, func(r *targetRow) bool { return r.all }) {
-					l.add(config.Target{Name: config.AllRepos, Cold: 2})
-				}
-			})))
+		targetLine(caption(h.TargetTexts().Name), caption(i18n.T("Warm")), caption(i18n.T("Cold")), caption(h.TargetTexts().Labels), caption(i18n.T("Image")), caption("")),
+		l.box, buttons)
 	return l
 }
 
 func (l *targetList) add(t config.Target) {
 	r := &targetRow{
-		all:  t.Name == config.AllRepos,
-		name: l.u.entry(t.Name, i18n.T("owner/repo or organization")),
+		all:  config.IsAll(t.Name),
+		name: l.u.entry(core.EnteredName(t.Name), l.host.TargetTexts().Example),
 		warm: l.u.entry(strconv.Itoa(t.Warm), "0"), cold: l.u.entry(strconv.Itoa(t.Cold), "0"),
 		labels: l.u.entry(strings.Join(t.Labels, ", "), "gpu, build"),
-		image:  newImageEdit(l.u, t.Image, true),
+		image:  newImageEdit(l.u, t.Name, t.Image, true),
 	}
 	title := func() string { return r.name.Text }
 	var name, warm fyne.CanvasObject = r.name, r.warm
 	if r.all {
-		title = core.AllReposTitle
-		name, warm = widget.NewLabel(core.AllReposTitle()), centered(widget.NewLabel("—"))
+		title = func() string { return core.TargetTitle(t.Name) }
+		name = widget.NewLabel(title())
+		if t.Name == config.AllRepos {
+			warm = centered(widget.NewLabel("—"))
+		}
 	}
 	del := widget.NewButtonWithIcon("", theme.DeleteIcon(), nil)
 	del.Importance = widget.LowImportance
@@ -70,9 +75,11 @@ func (l *targetList) add(t config.Target) {
 	del.OnTapped = func() {
 		l.rows = slices.DeleteFunc(l.rows, func(x *targetRow) bool { return x == r })
 		l.box.Remove(line)
+		l.u.edited()
 	}
 	l.rows = append(l.rows, r)
 	l.box.Add(line)
+	l.u.edited()
 }
 
 func targetLine(name, warm, cold, labels, image, del fyne.CanvasObject) fyne.CanvasObject {
@@ -92,6 +99,6 @@ func (l *targetList) filled() []*targetRow {
 }
 
 // target returns the entered values without the image.
-func (r *targetRow) target() (config.Target, error) {
-	return core.NewTarget(r.name.Text, r.warm.Text, r.cold.Text, r.labels.Text)
+func (l *targetList) target(r *targetRow) (config.Target, error) {
+	return l.host.NewTarget(r.name.Text, r.warm.Text, r.cold.Text, r.labels.Text)
 }

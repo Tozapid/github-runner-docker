@@ -12,10 +12,10 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/picker"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/picker"
 )
 
 type imageMode int
@@ -31,6 +31,7 @@ const (
 // directory next to the settings, so for the rest it is a usual file.
 type imageEdit struct {
 	u        *UI
+	target   string // its name when the line was made
 	modes    []imageMode
 	mode     imageMode
 	choice   *widget.Select
@@ -52,10 +53,20 @@ func writeDockerfiles(files map[string]string) error {
 	return nil
 }
 
-func newImageEdit(u *UI, image string, common bool) *imageEdit {
-	e := &imageEdit{u: u, modes: []imageMode{imageName, imageFile, imageText}, name: u.entry("", config.DefaultImage), file: ellipsis(), onChange: func() {}}
+// written reports whether the Dockerfiles are on the disk already.
+func written(files map[string]string) bool {
+	for path, text := range files {
+		if b, err := os.ReadFile(path); err != nil || strings.TrimRight(string(b), "\n") != strings.TrimRight(text, "\n") {
+			return false
+		}
+	}
+	return true
+}
+
+func newImageEdit(u *UI, target, image string, common bool) *imageEdit {
+	e := &imageEdit{u: u, target: target, modes: []imageMode{imageName, imageFile, imageText}, name: u.entry("", core.DefaultImage(target)), file: ellipsis(), onChange: u.edited}
 	titles := map[imageMode]string{
-		imageCommon: i18n.T("Common image"), imageName: i18n.T("Ready image"),
+		imageCommon: core.CommonImageTitle(target), imageName: i18n.T("Ready image"),
 		imageFile: i18n.T("Dockerfile on disk"), imageText: i18n.T("Write a Dockerfile"),
 	}
 	if common {
@@ -65,6 +76,7 @@ func newImageEdit(u *UI, image string, common bool) *imageEdit {
 	e.text.TextStyle.Monospace = true
 	e.text.Wrapping = fyne.TextWrapOff
 	e.text.SetMinRowsVisible(9)
+	e.text.OnChanged = func(string) { u.edited() }
 	e.file.SetText(i18n.T("No file chosen"))
 
 	e.load(image, common)
@@ -96,7 +108,7 @@ func newImageEdit(u *UI, image string, common bool) *imageEdit {
 			e.text.SetText(e.template())
 		}
 		if e.mode == imageName && e.name.Text == "" {
-			e.name.SetText(config.DefaultImage)
+			e.name.SetText(core.DefaultImage(target))
 		}
 		show()
 		e.onChange()
@@ -130,9 +142,9 @@ func (e *imageEdit) load(image string, common bool) {
 // template is the text to start with: the chosen file, if there is one.
 func (e *imageEdit) template() string {
 	if e.path != "" {
-		return core.DockerfileTemplate(e.path)
+		return core.DockerfileTemplate(e.target, e.path)
 	}
-	return core.DockerfileTemplate(strings.TrimSpace(e.name.Text))
+	return core.DockerfileTemplate(e.target, strings.TrimSpace(e.name.Text))
 }
 
 func (e *imageEdit) setFile(path string) {
@@ -202,18 +214,21 @@ func (e *imageEdit) value(target string, files map[string]string) (string, error
 func (e *imageEdit) summary() string {
 	switch e.mode {
 	case imageCommon:
-		return i18n.T("Common image")
+		return core.CommonImageTitle(e.target)
 	case imageName:
-		return e.name.Text
+		return shorten(e.name.Text)
 	}
 	return "Dockerfile"
 }
 
 // button opens the editor in a dialog, for a row of the list.
 func (e *imageEdit) button(title func() string) fyne.CanvasObject {
-	b := widget.NewButtonWithIcon(shorten(e.summary()), theme.DocumentCreateIcon(), nil)
+	b := widget.NewButtonWithIcon(e.summary(), theme.DocumentCreateIcon(), nil)
 	b.Alignment = widget.ButtonAlignLeading
-	e.onChange = func() { b.SetText(shorten(e.summary())) }
+	e.onChange = func() {
+		b.SetText(e.summary())
+		e.u.edited()
+	}
 	e.name.OnChanged = func(string) { e.onChange() }
 	b.OnTapped = func() {
 		d := dialog.NewCustom(title(), i18n.T("Done"), e.root, e.u.win)

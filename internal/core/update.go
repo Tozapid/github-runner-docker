@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/manager"
-	"github.com/tozapid/github-runner-docker/internal/update"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/manager"
+	"github.com/tozapid/runpier/internal/update"
 )
 
 const updateInterval = 24 * time.Hour

@@ -10,16 +10,13 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
-func (u *UI) showLog(repo string, j github.Job) {
-	gh := u.GH
-	if gh == nil {
-		return
-	}
+func (u *UI) showLog(repo string, j forge.Job) {
+	gh := u.Forge()
 	text := widget.NewLabel(i18n.T("Loading…"))
 	text.TextStyle.Monospace = true
 	text.SizeName = theme.SizeNameCaptionText
@@ -28,7 +25,7 @@ func (u *UI) showLog(repo string, j github.Job) {
 	scroll := container.NewVScroll(text)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	var d *dialog.CustomDialog
-	page := widget.NewButtonWithIcon(i18n.T("On GitHub"), theme.MailForwardIcon(), func() { u.open(j.URL) })
+	page := widget.NewButtonWithIcon(i18n.T("In the browser"), theme.MailForwardIcon(), func() { u.open(j.URL) })
 	closeIt := widget.NewButton(i18n.T("Close"), func() { d.Hide() })
 	d = dialog.NewCustomWithoutButtons(j.Name, scroll, u.win)
 	d.SetButtons([]fyne.CanvasObject{page, closeIt})
@@ -53,8 +50,8 @@ func (u *UI) showLog(repo string, j github.Job) {
 // control re-runs or cancels the selected run. A workflow can deploy something,
 // so it always asks first.
 func (t *runsTab) control() {
-	r, gh := t.current(), t.u.GH
-	if r == nil || gh == nil {
+	r, gh := t.current(), t.u.Forge()
+	if r == nil {
 		return
 	}
 	_, question, action := core.Control(gh, *r)

@@ -10,9 +10,9 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/update"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/update"
 )
 
 func link(text, to string) *widget.Hyperlink {
@@ -42,7 +42,7 @@ func (u *UI) aboutContent() fyne.CanvasObject {
 	icon.SetMinSize(fyne.NewSquareSize(112))
 	name := centered(bold(core.Name))
 	name.SizeName = theme.SizeNameSubHeadingText
-	what := centered(widget.NewLabel(i18n.T("Runs GitHub Actions runners in containers")))
+	what := centered(widget.NewLabel(i18n.T("Runs GitHub Actions and GitLab CI runners in containers")))
 	what.Wrapping = fyne.TextWrapWord
 	return container.NewStack(newSurface(colorContent, "", 0),
 		padded(12, 12, 20, 20, container.NewVBox(

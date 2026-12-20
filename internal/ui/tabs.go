@@ -11,10 +11,10 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/manager"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/manager"
 )
 
 // newRow is an icon with two lines of text, used by all lists.
@@ -89,15 +89,15 @@ type runsTab struct {
 	title    *widget.Label
 	open     *widget.Button
 	again    *widget.Button // re-run or cancel
-	runs     []github.Run
-	jobs     []github.Job
+	runs     []forge.Run
+	jobs     []forge.Job
 	selected int64
 }
 
 func newRunsTab(u *UI) *runsTab {
 	t := &runsTab{u: u, title: ellipsis()}
-	t.list = newList(func() []github.Run { return t.runs }, newRow,
-		func(r github.Run, o fyne.CanvasObject) {
+	t.list = newList(func() []forge.Run { return t.runs }, newRow,
+		func(r forge.Run, o fyne.CanvasObject) {
 			look, title, text := core.WorkflowRun(r)
 			setRow(o, lookIcon(look), title, text)
 		})
@@ -109,8 +109,8 @@ func newRunsTab(u *UI) *runsTab {
 		t.jobList.Refresh()
 		t.loadJobs()
 	}
-	t.jobList = newList(func() []github.Job { return t.jobs }, newRow,
-		func(j github.Job, o fyne.CanvasObject) {
+	t.jobList = newList(func() []forge.Job { return t.jobs }, newRow,
+		func(j forge.Job, o fyne.CanvasObject) {
 			look, text := core.Job(j)
 			setRow(o, lookIcon(look), j.Name, text)
 		})
@@ -125,7 +125,7 @@ func newRunsTab(u *UI) *runsTab {
 			u.open(j.URL)
 		}
 	}
-	t.open = widget.NewButtonWithIcon(i18n.T("On GitHub"), theme.MailForwardIcon(), func() {
+	t.open = widget.NewButtonWithIcon(i18n.T("In the browser"), theme.MailForwardIcon(), func() {
 		if r := t.current(); r != nil {
 			u.open(r.URL)
 		}
@@ -140,7 +140,7 @@ func newRunsTab(u *UI) *runsTab {
 	return t
 }
 
-func (t *runsTab) current() *github.Run {
+func (t *runsTab) current() *forge.Run {
 	for i := range t.runs {
 		if t.runs[i].ID == t.selected {
 			return &t.runs[i]
@@ -149,7 +149,7 @@ func (t *runsTab) current() *github.Run {
 	return nil
 }
 
-func (t *runsTab) set(runs []github.Run) {
+func (t *runsTab) set(runs []forge.Run) {
 	was := t.current()
 	wasActive := was != nil && was.Active() // the jobs have to be read once more
 	t.runs = runs
@@ -180,8 +180,8 @@ func (t *runsTab) clear() {
 }
 
 func (t *runsTab) loadJobs() {
-	r, gh := t.current(), t.u.GH
-	if r == nil || gh == nil {
+	r, gh := t.current(), t.u.Forge()
+	if r == nil {
 		return
 	}
 	t.title.SetText(fmt.Sprintf("%s #%d", r.Name, r.Number))

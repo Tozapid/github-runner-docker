@@ -27,7 +27,7 @@ var cacheEnv = []string{
 
 func cacheVolume(target string, slot int) string {
 	// Names of volumes do not allow all characters of a target.
-	return fmt.Sprintf("grd-cache-%.8x-%d", sha256.Sum256([]byte(strings.ToLower(target))), slot)
+	return fmt.Sprintf("runpier-cache-%.8x-%d", sha256.Sum256([]byte(strings.ToLower(target))), slot)
 }
 
 // prepareCache creates the volume. A new volume belongs to root, so it is given
@@ -39,6 +39,9 @@ func (c *CLI) prepareCache(ctx context.Context, s Spec) error {
 	}
 	if _, err := c.run(ctx, 30*time.Second, "volume", "create", "--label", labelCache+"=1", "--label", labelTarget+"="+s.Target, v); err != nil {
 		return err
+	}
+	if s.GitLab != "" { // jobs are usually run by root
+		return nil
 	}
 	// Terraform fails if its directory does not exist.
 	_, err := c.run(ctx, 2*time.Minute, "run", "--rm", "--user", "0", "--entrypoint", "/bin/sh", "-v", v+":"+cacheDir, s.Image, "-c",

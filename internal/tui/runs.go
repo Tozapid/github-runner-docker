@@ -4,17 +4,17 @@ import (
 	"context"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 const requestTimeout = 30 * time.Second
 
 // runView is an open workflow run with its jobs.
 type runView struct {
-	run    github.Run
-	jobs   []github.Job
+	run    forge.Run
+	jobs   []forge.Job
 	err    error
 	loaded bool
 	cursor int
@@ -30,8 +30,8 @@ func (u *ui) runKeys() []string {
 		keys = append(keys, "enter "+i18n.T("Jobs"))
 	}
 	if r != nil {
-		label, _, _ := core.Control(u.GH, *r)
-		keys = append(keys, "r "+label, "o "+i18n.T("On GitHub"))
+		label, _, _ := core.Control(u.Forge(), *r)
+		keys = append(keys, "r "+label, "o "+i18n.T("In the browser"))
 	}
 	return keys
 }
@@ -53,11 +53,8 @@ func (u *ui) runsKey(k string) {
 }
 
 // control re-runs or cancels a run, after a question.
-func (u *ui) control(r github.Run) {
-	if u.GH == nil {
-		return
-	}
-	_, question, action := core.Control(u.GH, r)
+func (u *ui) control(r forge.Run) {
+	_, question, action := core.Control(u.Forge(), r)
 	u.overlay = &confirm{title: r.Repo, question: question, yes: func() {
 		u.background(func() func() {
 			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
@@ -75,10 +72,7 @@ func (u *ui) control(r github.Run) {
 }
 
 func (v *runView) load(u *ui) {
-	gh := u.GH
-	if gh == nil {
-		return
-	}
+	gh := u.Forge()
 	repo, id := v.run.Repo, v.run.ID
 	u.background(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
@@ -142,13 +136,10 @@ func (v *runView) view(width, height int) string {
 	return head + list(items, v.cursor, width, height-3)
 }
 
-func (u *ui) showLog(repo string, j github.Job) {
-	gh := u.GH
-	if gh == nil {
-		return
-	}
+func (u *ui) showLog(repo string, j forge.Job) {
+	gh := u.Forge()
 	if !core.HasLog(j) {
-		u.notice = i18n.T("GitHub has the log only after the end of the job")
+		u.notice = i18n.T("The log is available only after the end of the job")
 		return
 	}
 	t := newText(j.Name, i18n.T("Loading…"), func() { u.open(j.URL) })

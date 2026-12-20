@@ -17,7 +17,7 @@ func entryPath() string {
 func entry(program string) string {
 	// Escaping of the Exec key, and then of a string value.
 	q := strings.NewReplacer(`\`, `\\\\`, `"`, `\\"`, "`", "\\\\`", `$`, `\\$`, `%`, `%%`).Replace(program)
-	return "[Desktop Entry]\nType=Application\nName=GitHub Runner Docker\nExec=\"" + q + "\" " + HiddenFlag + "\nTerminal=false\n"
+	return "[Desktop Entry]\nType=Application\nName=Runpier\nExec=\"" + q + "\" " + HiddenFlag + "\nTerminal=false\n"
 }
 
 func enabled(p string) bool { return fileIs(entryPath(), entry(p)) }

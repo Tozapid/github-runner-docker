@@ -1,15 +1,17 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // imageState tells when an image was updated. Updates work in the background:
@@ -40,11 +42,34 @@ func localName(image string) string {
 	return image
 }
 
-func imageOf(cfg config.Config, t config.Target) string {
-	if t.Image != "" {
-		return t.Image
+// imagesOf returns the images to keep ready for a target. The last one is what
+// its runners start with. Images of GitLab jobs are pulled by GitLab Runner.
+func imagesOf(cfg config.Config, t config.Target) []string {
+	switch {
+	case forge.IsGitLab(t.Name) && config.IsDockerfile(t.Image):
+		return []string{t.Image, engine.GitLabImage}
+	case forge.IsGitLab(t.Name):
+		return []string{engine.GitLabImage}
+	case t.Image != "":
+		return []string{t.Image}
 	}
-	return cfg.Image
+	return []string{cfg.Image}
+}
+
+// prepareImages returns the image for engine.Spec, or an empty string while
+// something is being prepared for the first time.
+func (m *Manager) prepareImages(ctx context.Context, e env, t config.Target) (string, error) {
+	var name string
+	for _, image := range imagesOf(e.cfg, t) {
+		var err error
+		if name, err = m.ensureImage(ctx, e.eng, image); err != nil || name == "" {
+			return "", err
+		}
+	}
+	if forge.IsGitLab(t.Name) {
+		return localName(cmp.Or(t.Image, config.GitLabJobImage)), nil
+	}
+	return name, nil
 }
 
 // imageState must be called with m.mu held.
@@ -71,7 +96,9 @@ func (m *Manager) activity() string {
 func (m *Manager) refreshImages(cfg config.Config, eng Engine) {
 	for _, t := range cfg.Targets {
 		if t.Warm+t.Cold > 0 {
-			m.updateImage(eng, imageOf(cfg, t), false)
+			for _, image := range imagesOf(cfg, t) {
+				m.updateImage(eng, image, false)
+			}
 		}
 	}
 }
@@ -80,8 +107,10 @@ func (m *Manager) refreshImages(cfg config.Config, eng Engine) {
 func (m *Manager) UpdateImages() {
 	m.mu.Lock()
 	for _, t := range m.cfg.Targets {
-		s := m.imageState(imageOf(m.cfg, t))
-		s.updated, s.retryAt, s.full = time.Time{}, time.Time{}, true
+		for _, image := range imagesOf(m.cfg, t) {
+			s := m.imageState(image)
+			s.updated, s.retryAt, s.full = time.Time{}, time.Time{}, true
+		}
 	}
 	m.mu.Unlock()
 	m.Wake()

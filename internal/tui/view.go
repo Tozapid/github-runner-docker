@@ -10,8 +10,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // The colors are those of the terminal, so they suit its theme.
@@ -121,7 +121,7 @@ func (u *ui) View() tea.View {
 		body = u.body(width, height)
 	}
 	v.SetContent(strings.Join([]string{
-		cut(" "+bold.Render(core.Name)+" "+faint.Render(u.Version+"  "+u.Login), u.width),
+		cut(" "+bold.Render(core.Name)+" "+faint.Render(u.Version+"  "+u.Logins()), u.width),
 		" " + status,
 		cut(strings.Join(tabs, ""), u.width),
 		"",

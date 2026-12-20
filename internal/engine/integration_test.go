@@ -33,7 +33,7 @@ func TestRealEngine(t *testing.T) {
 	if !c.HasImage(ctx, testImage) || c.HasImage(ctx, "example.invalid/none:none") {
 		t.Fatal("HasImage")
 	}
-	spec := Spec{Name: "grd-integration-test", Target: "o/r", RunnerID: 42, JITConfig: "invalid",
+	spec := Spec{Name: "grd-integration-test", Target: "o/r", RunnerID: 42, Secret: "invalid",
 		Image: testImage, CPUs: "1", Memory: "1g", DockerSocket: c.Name == "docker", CacheSlot: 1}
 	if err := c.Run(ctx, spec); err != nil {
 		_ = c.Remove(ctx, spec.Name)
@@ -73,7 +73,7 @@ func TestRealEngine(t *testing.T) {
 		t.Fatal(log, err)
 	}
 	t.Logf("exit code %d, log:\n%s", x.ExitCode, log)
-	if err := c.Remove(ctx, x.ID); err != nil {
+	if err := c.Remove(ctx, x.Name); err != nil {
 		t.Fatal(err)
 	}
 	if find() != nil {
@@ -149,7 +149,7 @@ func TestRealSecrecy(t *testing.T) {
 	const name = "grd-secrecy-test"
 	secret := strings.Repeat("SECRET", 2000) // more than a pipe takes at once
 	defer func() { _ = c.Remove(cleanup, name) }()
-	if err := c.Run(ctx, Spec{Name: name, Target: "o/secrecy", RunnerID: 7, JITConfig: secret, Image: BuiltImage(file)}); err != nil {
+	if err := c.Run(ctx, Spec{Name: name, Target: "o/secrecy", RunnerID: 7, Secret: secret, Image: BuiltImage(file)}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(3 * time.Second) // for the health check that must not run

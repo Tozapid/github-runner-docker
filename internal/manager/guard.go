@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 const guardRetry = 2 * time.Second
@@ -64,22 +64,22 @@ func (m *Manager) watchEngine(ctx context.Context, eng Engine, since time.Time) 
 // expel removes the runner at once, even in the middle of a job.
 func (m *Manager) expel(ctx context.Context, eng Engine, a engine.Access) {
 	m.mu.Lock()
-	on, gh := m.cfg.Guard && !m.expelled[a.ID], m.gh
+	on, gh := m.cfg.Guard && !m.expelled[a.Name], m.gh
 	if on {
-		m.expelled[a.ID] = true // one connection makes several events
+		m.expelled[a.Name] = true // one connection makes several events
 	}
 	m.mu.Unlock()
 	if !on {
 		return
 	}
-	if err := eng.Remove(ctx, a.ID); err != nil {
+	if err := eng.Remove(ctx, a.Name); err != nil {
 		m.fail(i18n.F("%s: cannot remove runner %s: %v", a.Target, a.Name, err))
 		return
 	}
 	m.event(true, true, i18n.F("%s: runner %s was removed because somebody connected to it on this computer (%s). If it had a job, replace the secrets of that job.", a.Target, a.Name, a.How))
 	if gh != nil {
 		// GitHub refuses this for a runner with a job, and forgets it later.
-		_ = gh.DeleteRunner(ctx, a.Target, a.RunnerID)
+		_ = gh.DeleteRunner(ctx, a.Target, a.RunnerID, true)
 	}
 	m.Wake()
 }

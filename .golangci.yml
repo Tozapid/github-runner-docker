@@ -30,4 +30,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/tozapid/github-runner-docker
+        - github.com/tozapid/runpier

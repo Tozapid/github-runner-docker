@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/jsonfile"
+	"github.com/tozapid/runpier/internal/jsonfile"
 )
 
 const (

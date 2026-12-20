@@ -14,13 +14,13 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/manager"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/manager"
 )
 
 const (
-	appID     = "com.tozapid.githubrunnerdocker"
+	appID     = "com.tozapid.runpier"
 	maxEvents = 500
 )
 
@@ -31,9 +31,12 @@ type UI struct {
 	app          fyne.App
 	win          fyne.Window
 	icon         fyne.Resource
-	about        fyne.Window // nil when closed
-	glass        bool        // installed in the window
-	settingsPage *container.Scroll
+	about        fyne.Window       // nil when closed
+	glass        bool              // installed in the window
+	settingsPage *container.Scroll // of the chosen section
+	sections     *segments         // of the settings
+	saveButton   *widget.Button
+	checkSave    func() // enables the button if there is something to save
 
 	snap manager.Snapshot
 
@@ -43,7 +46,7 @@ type UI struct {
 	runs      *runsTab
 	events    *eventsTab
 	statsPage *statsTab
-	account   *accountBox
+	accounts  []*accountBox // by core.Host
 	pages     []fyne.CanvasObject
 	nav       []*navItem
 	title     *widget.Label
@@ -195,7 +198,7 @@ func (u *UI) ensureGlass() {
 func (u *UI) SetSnapshot(s manager.Snapshot) {
 	u.snap = s
 	u.status.SetText(core.StatusLine(s))
-	u.user.SetText(u.Login)
+	u.user.SetText(u.Logins())
 	if s.Enabled {
 		u.toggle.SetText(i18n.T("Pause"))
 		u.toggle.SetIcon(theme.MediaPauseIcon())
@@ -284,24 +287,30 @@ func (u *UI) AddEvent(e manager.Event) {
 	u.events.add(e)
 	u.WriteLog(e)
 	if e.Notify && u.Cfg.Notify {
-		u.app.SendNotification(fyne.NewNotification(core.Name, e.Text))
+		u.notify(core.Name, e.Text)
 	}
 }
 
 // JobFinished updates the statistics.
 func (u *UI) JobFinished() { u.statsPage.refresh() }
 
+func (u *UI) refreshAccounts() {
+	for _, a := range u.accounts {
+		a.refresh()
+	}
+}
+
 // AccountChanged follows the restored sign-in.
 func (u *UI) AccountChanged() {
-	u.account.refresh()
+	u.refreshAccounts()
 	u.SetSnapshot(u.snap)
-	if u.GH == nil {
+	if !u.SignedIn() {
 		u.selectPage(core.PageSettings)
 	}
 }
 
 func (u *UI) open(link string) {
-	if p, err := url.Parse(link); err == nil && p.Scheme == "https" {
+	if p, err := url.Parse(link); err == nil && u.IsLink(link) {
 		_ = u.app.OpenURL(p)
 	}
 }

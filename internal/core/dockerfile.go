@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -9,8 +10,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // CommonImage is used in place of the name of a target for a Dockerfile, and
@@ -47,12 +49,15 @@ func (a *App) IsOwnDockerfile(image string) bool {
 }
 
 // DockerfileTemplate is the text to start with, for the image used so far.
-func DockerfileTemplate(image string) string {
+func DockerfileTemplate(target, image string) string {
 	if config.IsDockerfile(image) {
 		if b, err := os.ReadFile(image); err == nil {
 			return string(b)
 		}
 		image = ""
+	}
+	if forge.IsGitLab(target) {
+		return "FROM " + cmp.Or(image, config.GitLabJobImage) + "\nRUN apk add --no-cache bash git jq\n"
 	}
 	if image == "" {
 		return dockerfileTemplate

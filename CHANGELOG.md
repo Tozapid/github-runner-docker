@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.5.0
+
+### Added
+
+- GitLab: runners for projects and groups of gitlab.com or of your own GitLab, together with those for GitHub. Pipelines and their jobs are shown, with logs, and can be cancelled or started again. Jobs use the images and services from `.gitlab-ci.yml`. Runners have the tags from the settings and also take jobs without tags. **Whole GitLab** adds shared runners for all projects, with the token of an administrator. It needs the Docker engine.
+
+### Changed
+
+- The application is now called Runpier, as it is not only for GitHub: the repository, the commands `brew install runpier` and `brew install --cask runpier`, the program and the folder of the settings. Sign in and enter the settings again after the update; runners of the earlier version have to be removed by hand.
+- Runners and their containers are named after the computer instead of `grd-`.
+- The settings are divided into GitHub, GitLab, Containers and Application, in the window and in the terminal.
+- In the window, **Save** is active only when there is something to save.
+
+### Fixed
+
+- On macOS, a click on a notification opened Script Editor instead of the application. macOS will ask once to allow notifications.
+- Two notifications were shown for one new version.
+
 ## v0.4.0
 
 ### Added

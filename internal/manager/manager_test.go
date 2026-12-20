@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/stats"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/stats"
 )
 
 func TestPlan(t *testing.T) {
@@ -37,15 +38,15 @@ func TestPlan(t *testing.T) {
 }
 
 func TestCountQueued(t *testing.T) {
-	labels := runnerLabels([]string{"gpu", "LINUX"})
-	jobs := []github.Job{
+	labels := runnerLabels(config.Target{Labels: []string{"gpu", "LINUX"}})
+	jobs := []forge.Job{
 		{Status: "queued", Labels: []string{"self-hosted", "linux"}},
 		{Status: "queued", Labels: []string{"self-hosted", "GPU"}},
 		{Status: "queued", Labels: []string{"ubuntu-latest"}},
 		{Status: "queued", Labels: []string{"self-hosted", "windows"}},
 		{Status: "in_progress", Labels: []string{"self-hosted"}},
 	}
-	if n := countQueued(jobs, labels); n != 2 {
+	if n := countQueued(jobs, labels, false); n != 2 {
 		t.Fatal(n, labels)
 	}
 }
@@ -53,9 +54,9 @@ func TestCountQueued(t *testing.T) {
 func TestMissingLabels(t *testing.T) {
 	f, m, events := setup(0, 1)
 	m.cfg.Targets = []config.Target{{Name: config.AllRepos, Cold: 1}}
-	f.repos = []github.Repo{{FullName: "me/a", Private: true}}
-	f.runs = []github.Run{{ID: 1, Status: "queued"}}
-	f.jobs = []github.Job{{Status: "queued", Labels: []string{"self-hosted-docker"}}, {Status: "queued", Labels: []string{"ubuntu-latest"}}}
+	f.repos = []forge.Repo{{FullName: "me/a", Private: true}}
+	f.runs = []forge.Run{{ID: 1, Status: "queued"}}
+	f.jobs = []forge.Job{{Status: "queued", Labels: []string{"self-hosted-docker"}}, {Status: "queued", Labels: []string{"ubuntu-latest"}}}
 	m.tick(context.Background())
 	m.tick(context.Background())
 	if s := m.snap.Targets[0]; len(s.Missing) != 1 || s.Missing[0] != "self-hosted-docker" || len(*events) != 1 {
@@ -68,16 +69,18 @@ func TestMissingLabels(t *testing.T) {
 	}
 }
 
+func everything(string) bool { return true }
+
 type fake struct {
 	mu         sync.Mutex
 	nextID     int64
-	runners    map[int64]*github.Runner
+	runners    map[int64]*forge.Runner
 	containers map[string]*engine.Container
-	jobs       []github.Job
-	runs       []github.Run
+	jobs       []forge.Job
+	runs       []forge.Run
 	runErr     error
-	repos      []github.Repo
-	jobsBy     map[string][]github.Job
+	repos      []forge.Repo
+	jobsBy     map[string][]forge.Job
 	scanned    map[string]int
 	logs       string
 	reposErr   error
@@ -87,7 +90,7 @@ type fake struct {
 	access     chan engine.Access
 }
 
-func (f *fake) Runners(context.Context, string) (l []github.Runner, _ error) {
+func (f *fake) Runners(context.Context, string) (l []forge.Runner, _ error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, r := range f.runners {
@@ -95,33 +98,45 @@ func (f *fake) Runners(context.Context, string) (l []github.Runner, _ error) {
 	}
 	return
 }
-func (f *fake) CreateJITRunner(_ context.Context, _, name string, _ []string) (int64, string, error) {
+func (f *fake) CreateRunner(_ context.Context, _, name string, _ []string) (int64, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.nextID++
-	f.runners[f.nextID] = &github.Runner{ID: f.nextID, Name: name, Status: "offline"}
+	f.runners[f.nextID] = &forge.Runner{ID: f.nextID, Name: name, Status: "offline"}
 	return f.nextID, "jit", nil
 }
-func (f *fake) DeleteRunner(_ context.Context, _ string, id int64) error {
+func (f *fake) DeleteRunner(_ context.Context, _ string, id int64, force bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r := f.runners[id]; r != nil && r.Busy {
-		return &github.Error{Status: 422}
+	if r := f.runners[id]; r != nil && r.Busy && !force {
+		return &forge.Error{Status: 422}
 	}
 	delete(f.runners, id)
 	return nil
 }
-func (f *fake) OrgRepos(context.Context, string, int) ([]string, error) { return nil, nil }
-func (f *fake) UserRepos(context.Context) ([]github.Repo, error)        { return f.repos, f.reposErr }
-func (f *fake) Runs(_ context.Context, repo, _ string) ([]github.Run, error) {
+func (f *fake) Repos(_ context.Context, target string, _ int) ([]string, error) {
+	return []string{target}, nil
+}
+func (f *fake) Log(context.Context, string, int64) (string, error) { return "", nil }
+func (f *fake) Rerun(context.Context, string, int64, bool) error   { return nil }
+func (f *fake) Cancel(context.Context, string, int64) error        { return nil }
+func (f *fake) UserRepos(context.Context) ([]forge.Repo, error)    { return f.repos, f.reposErr }
+func (f *fake) Scan(ctx context.Context, repo string) (runs []forge.Run, jobs []forge.Job, _ error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.scanned != nil {
 		f.scanned[repo]++
 	}
-	return f.runs, nil
+	for _, r := range f.runs {
+		runs = append(runs, r)
+		if r.Active() {
+			js, _ := f.Jobs(ctx, repo, r.ID)
+			jobs = append(jobs, js...)
+		}
+	}
+	return runs, jobs, nil
 }
-func (f *fake) Jobs(_ context.Context, repo string, _ int64) ([]github.Job, error) {
+func (f *fake) Jobs(_ context.Context, repo string, _ int64) ([]forge.Job, error) {
 	if f.jobsBy != nil {
 		return f.jobsBy[repo], nil
 	}
@@ -177,7 +192,7 @@ func (f *fake) Remove(_ context.Context, id string) error {
 }
 
 func setup(warm, cold int) (*fake, *Manager, *[]Event) {
-	f := &fake{runners: map[int64]*github.Runner{}, containers: map[string]*engine.Container{}}
+	f := &fake{runners: map[int64]*forge.Runner{}, containers: map[string]*engine.Container{}}
 	cfg := config.Default()
 	cfg.Targets = []config.Target{{Name: "o/r", Warm: warm, Cold: cold}}
 	events := &[]Event{}
@@ -187,7 +202,7 @@ func setup(warm, cold int) (*fake, *Manager, *[]Event) {
 	return f, m, events
 }
 
-func (f *fake) any() (*engine.Container, *github.Runner) {
+func (f *fake) any() (*engine.Container, *forge.Runner) {
 	for _, c := range f.containers {
 		return c, f.runners[c.RunnerID]
 	}
@@ -212,8 +227,8 @@ func TestLifecycle(t *testing.T) {
 	r.Status, r.Busy = "online", true
 	check("busy runner is replaced", 2, 1, 1)
 
-	f.runs = []github.Run{{ID: 1, Status: "in_progress"}}
-	f.jobs = []github.Job{
+	f.runs = []forge.Run{{ID: 1, Status: "in_progress"}}
+	f.jobs = []forge.Job{
 		{Status: "queued", Labels: []string{"self-hosted"}},
 		{Status: "queued", Labels: []string{"self-hosted"}},
 		{Status: "queued", Labels: []string{"self-hosted"}},
@@ -235,13 +250,13 @@ func TestLifecycle(t *testing.T) {
 	r.Busy = true
 	m.SetEnabled(false)
 	check("pause keeps a busy runner", 1, 0, 1)
-	m.Drain(ctx)
+	m.Drain(ctx, everything)
 	if len(f.containers) != 1 {
 		t.Fatal("drain killed a busy runner")
 	}
 	r.Busy = false
 	m.busySeen = map[string]bool{}
-	m.Drain(ctx)
+	m.Drain(ctx, everything)
 	if len(f.containers) != 0 || len(f.runners) != 0 {
 		t.Fatal("drain left an idle runner")
 	}
@@ -251,11 +266,11 @@ func TestAllRepos(t *testing.T) {
 	ctx := context.Background()
 	f, m, _ := setup(0, 0)
 	m.cfg.Targets = []config.Target{{Name: config.AllRepos, Cold: 3}, {Name: "me/explicit"}}
-	f.repos = []github.Repo{{FullName: "me/a", Private: true}, {FullName: "me/b", Private: true},
+	f.repos = []forge.Repo{{FullName: "me/a", Private: true}, {FullName: "me/b", Private: true},
 		{FullName: "me/public"}, {FullName: "me/old", Private: true, Archived: true}, {FullName: "Me/Explicit", Private: true}}
-	q := github.Job{Status: "queued", Labels: []string{"self-hosted"}}
-	f.runs = []github.Run{{ID: 1, Status: "queued"}}
-	f.jobsBy = map[string][]github.Job{"me/a": {q, q}, "me/b": {q, q}, "me/public": {q}, "me/explicit": {q}}
+	q := forge.Job{Status: "queued", Labels: []string{"self-hosted"}}
+	f.runs = []forge.Run{{ID: 1, Status: "queued"}}
+	f.jobsBy = map[string][]forge.Job{"me/a": {q, q}, "me/b": {q, q}, "me/public": {q}, "me/explicit": {q}}
 	count := func() map[string]int {
 		n := map[string]int{}
 		for _, c := range f.containers {
@@ -297,7 +312,7 @@ func TestAllReposRotation(t *testing.T) {
 	f, m, _ := setup(0, 0)
 	m.cfg.Targets = []config.Target{{Name: config.AllRepos, Cold: 1}}
 	for i := range 75 {
-		f.repos = append(f.repos, github.Repo{FullName: fmt.Sprintf("me/r%d", i), Private: true})
+		f.repos = append(f.repos, forge.Repo{FullName: fmt.Sprintf("me/r%d", i), Private: true})
 	}
 	for range 3 { // 20 recent and 55 others by 20
 		f.scanned = map[string]int{}
@@ -316,7 +331,7 @@ func TestSignInAfterSignOut(t *testing.T) {
 	ctx := context.Background()
 	f, m, _ := setup(1, 0)
 	m.tick(ctx)
-	m.Drain(ctx)
+	m.Drain(ctx, everything)
 	m.tick(ctx)
 	if len(f.containers) != 0 {
 		t.Fatal("started while draining")
@@ -329,7 +344,7 @@ func TestSignInAfterSignOut(t *testing.T) {
 	}
 	// A pause chosen by the user is kept.
 	m.SetEnabled(false)
-	m.Drain(ctx)
+	m.Drain(ctx, everything)
 	m.SetClient(f)
 	m.tick(ctx)
 	if len(f.containers) != 0 || m.snap.Enabled {
@@ -388,9 +403,9 @@ func TestFailuresBackOff(t *testing.T) {
 
 func TestRunNotification(t *testing.T) {
 	f, m, events := setup(0, 0)
-	f.runs = []github.Run{{ID: 1, Status: "in_progress"}, {ID: 2, Status: "completed", Conclusion: "success"}}
+	f.runs = []forge.Run{{ID: 1, Status: "in_progress"}, {ID: 2, Status: "completed", Conclusion: "success"}}
 	m.tick(context.Background())
-	f.runs = []github.Run{{ID: 1, Status: "completed", Conclusion: "failure"}}
+	f.runs = []forge.Run{{ID: 1, Status: "completed", Conclusion: "failure"}}
 	m.tick(context.Background())
 	m.tick(context.Background())
 	if len(*events) != 1 || !(*events)[0].Notify || !(*events)[0].Error {
@@ -510,5 +525,74 @@ func TestPower(t *testing.T) {
 	m.tick(ctx)
 	if p.awake {
 		t.Fatal("still awake")
+	}
+}
+
+func TestGitLab(t *testing.T) {
+	ctx := context.Background()
+	f, m, _ := setup(0, 0)
+	const project = "gitlab:g/p"
+	m.cfg.Targets = []config.Target{{Name: "o/r", Warm: 1}, {Name: project, Cold: 2, Labels: []string{"arm"}}}
+	f.runs = []forge.Run{{ID: 1, Status: "in_progress"}}
+	f.jobsBy = map[string][]forge.Job{project: {{Status: "queued"}, {Status: "queued", Labels: []string{"arm"}}, {Status: "queued", Labels: []string{"saas-linux"}}}}
+	f.runners[90] = &forge.Runner{ID: 90, Name: hostName + "-0123456789", Dead: true}
+	f.runners[91] = &forge.Runner{ID: 91, Name: "own", Dead: true}
+	m.tick(ctx)
+	var specs []engine.Spec
+	for _, s := range f.specs {
+		if s.Target == project {
+			specs = append(specs, s)
+		}
+	}
+	if len(specs) != 2 || specs[0].GitLab != config.GitLabURL || specs[0].Image != config.GitLabJobImage || specs[0].Secret == "" {
+		t.Fatalf("%+v", f.specs)
+	}
+	if f.runners[90] != nil || f.runners[91] == nil {
+		t.Fatal("only lost runners of this application must be removed")
+	}
+	if s := m.snap.Targets[1]; s.Queued != 2 || len(s.Missing) != 0 {
+		t.Fatalf("%+v", s)
+	}
+
+	// A limit of one service does not stop the other.
+	m.paused[false] = time.Now().Add(time.Hour)
+	m.cfg.Targets[0].Warm, m.cfg.Targets[1].Cold = 2, 3
+	f.jobsBy[project] = append(f.jobsBy[project], forge.Job{Status: "queued"})
+	m.tick(ctx)
+	if len(f.containers) != 4 || len(m.snap.Targets) != 2 || len(m.snap.Runners) != 4 {
+		t.Fatalf("%d containers, %+v", len(f.containers), m.snap)
+	}
+
+	// A short job is known only from the output of the runner, which has colours.
+	f.logs = "Job succeeded    \x1b[0;m  container_name\x1b[0;m=x duration_s\x1b[0;m=2.5 job\x1b[0;m=5"
+	for _, c := range f.containers {
+		if c.Target == project {
+			c.Running = false
+			break
+		}
+	}
+	var got []stats.Job
+	m.OnJob = func(j stats.Job) { got = append(got, j) }
+	m.tick(ctx)
+	if len(got) != 1 || got[0].Failed || got[0].Finished.Sub(got[0].Started) != 2500*time.Millisecond {
+		t.Fatalf("%+v", got)
+	}
+
+	// Signing out of one service keeps the runners of the other.
+	m.Drain(ctx, forge.IsGitLab)
+	if c, _ := f.any(); len(f.containers) != 1 || c.Target != "o/r" {
+		t.Fatal(f.containers)
+	}
+}
+
+func TestNames(t *testing.T) {
+	for in, want := range map[string]string{"Sergeys-MacBook-Pro.local": "Sergeys-MacBook-Pro", "my box_1": "my-box-1", "": "runpier", "---": "runpier",
+		strings.Repeat("a", 50): strings.Repeat("a", 40)} {
+		if got := cleanName(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	if !ownName(hostName+"-0123456789") || ownName("grd-0123456789") || ownName(hostName+"-other") || ownName("other-0123456789") {
+		t.Error("own names")
 	}
 }

@@ -117,7 +117,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: packaging/sign-macos.sh "GitHub Runner Docker.app"
+        run: packaging/sign-macos.sh "Runpier.app"
 
       - name: Archive
         env:
@@ -126,12 +126,12 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p dist
-          out="dist/github-runner-docker-$VERSION-$NAME"
+          out="dist/runpier-$VERSION-$NAME"
           case "$TARGET" in
             darwin)
-              app="GitHub Runner Docker.app"
+              app="Runpier.app"
               codesign --verify --deep --strict "$app"
-              test "$("$app/Contents/MacOS/github-runner-docker" --version)" = "$VERSION"
+              test "$("$app/Contents/MacOS/runpier" --version)" = "$VERSION"
               ditto -c -k --keepParent "$app" "$out.zip"
               ;;
             windows) 7z a "$out.zip" ./*.exe ;;
@@ -164,14 +164,14 @@ jobs:
           mkdir dist
           for target in darwin-arm64 darwin-amd64 linux-arm64 linux-amd64 windows-arm64 windows-amd64; do
             export GOOS="${target%-*}" GOARCH="${target#*-}"
-            name="github-runner-docker" out="$PWD/dist/github-runner-docker-tui-$VERSION-$target"
+            name="runpier" out="$PWD/dist/runpier-tui-$VERSION-$target"
             if [[ "$GOOS" == windows ]]; then name+=".exe"; fi
             go build -tags nogui -trimpath -ldflags "-s -w" -o "$name" .
             if [[ "$GOOS" == windows ]]; then zip "$out.zip" "$name" LICENSE; else tar -czf "$out.tar.gz" "$name" LICENSE; fi
             rm "$name"
           done
-          tar -xzf "dist/github-runner-docker-tui-$VERSION-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
-          test "$("$RUNNER_TEMP/github-runner-docker" --version)" = "$VERSION"
+          tar -xzf "dist/runpier-tui-$VERSION-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/runpier" --version)" = "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
           name: tui
@@ -231,7 +231,7 @@ jobs:
           git fetch origin main
           git switch --force-create main origin/main
           cp -R "$RUNNER_TEMP"/homebrew/{Casks,Formula} .
-          git add Casks/github-runner-docker.rb Formula/github-runner-docker.rb
+          git add Casks/runpier.rb Formula/runpier.rb
           if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

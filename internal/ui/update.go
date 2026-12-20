@@ -6,8 +6,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // ReleaseFound shows the newer release in the side bar and the tray.
@@ -15,7 +14,6 @@ func (u *UI) ReleaseFound() {
 	u.updateButton.SetText(i18n.F("Download %s", u.Release.Version))
 	u.updateButton.Show()
 	u.updateTray()
-	u.app.SendNotification(fyne.NewNotification(core.Name, i18n.F("Version %s is available", u.Release.Version)))
 }
 
 func (u *UI) newUpdateButton() *widget.Button {

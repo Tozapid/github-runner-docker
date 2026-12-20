@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/tozapid/github-runner-docker/internal/engine"
+	"github.com/tozapid/runpier/internal/engine"
 )
 
 func TestGuard(t *testing.T) {

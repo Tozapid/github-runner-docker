@@ -21,6 +21,7 @@ const (
 	colorCardEdge  fyne.ThemeColorName = "grdCardEdge"
 	colorSidebar   fyne.ThemeColorName = "grdSidebar"
 	colorSwitchOff fyne.ThemeColorName = "grdSwitchOff"
+	colorSegment   fyne.ThemeColorName = "grdSegment"
 )
 
 var (
@@ -45,6 +46,7 @@ var palette = map[fyne.ThemeColorName][2]color.Color{ // light, dark
 	colorCardEdge:                    {hex(0xe6e6ea), hex(0x38383b)},
 	colorSidebar:                     {hex(0xe9e9ed), hex(0x252528)},
 	colorSwitchOff:                   {hex(0xd9d9de), hex(0x4a4a4e)},
+	colorSegment:                     {hex(0xffffff), hex(0x68686d)},
 	theme.ColorNameForeground:        {hex(0x1d1d1f), hex(0xf5f5f7)},
 	theme.ColorNameDisabled:          {hex(0x76767b), hex(0x9a9aa0)}, // also secondary text
 	theme.ColorNamePlaceHolder:       {hex(0x9a9aa0), hex(0x77777c)},

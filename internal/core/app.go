@@ -12,19 +12,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/instance"
-	"github.com/tozapid/github-runner-docker/internal/manager"
-	"github.com/tozapid/github-runner-docker/internal/power"
-	"github.com/tozapid/github-runner-docker/internal/stats"
-	"github.com/tozapid/github-runner-docker/internal/update"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/instance"
+	"github.com/tozapid/runpier/internal/manager"
+	"github.com/tozapid/runpier/internal/power"
+	"github.com/tozapid/runpier/internal/stats"
+	"github.com/tozapid/runpier/internal/update"
 )
 
 // Name of the application.
-const Name = "GitHub Runner Docker"
+const Name = "Runpier"
 
 const (
 	maxLogSize  = 5 << 20
@@ -54,8 +54,7 @@ type App struct {
 	Cfg      config.Config
 	Mgr      *manager.Manager
 	Stats    *stats.Store
-	GH       *github.Client // nil when signed out
-	Login    string
+	Accounts [2]Account     // by Host
 	Release  update.Release // newer than this one, if any
 	// Warnings are problems of the start that do not prevent the work.
 	Warnings []error
@@ -66,6 +65,10 @@ type App struct {
 	log      *os.File     // nil if it cannot be written
 	cancel   context.CancelFunc
 	loopDone chan struct{}
+
+	signInMu  sync.Mutex
+	clientsMu sync.Mutex // guards clients
+	clients   forge.Mux
 }
 
 // New returns an application that is not connected to its files. Besides Open,
@@ -124,11 +127,11 @@ func (a *App) Start() {
 		defer close(a.loopDone)
 		a.Mgr.Loop(ctx)
 	}()
-	go a.restore(a.Cfg.UseGH)
+	go a.restore(a.Cfg)
 	go a.updateLoop(ctx)
 }
 
-// Stop takes idle runners off GitHub. Busy ones finish on their own.
+// Stop takes idle runners off the services. Busy ones finish on their own.
 func (a *App) Stop() {
 	if a.cancel == nil {
 		return
@@ -138,7 +141,7 @@ func (a *App) Stop() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		a.Mgr.Drain(ctx)
+		a.Mgr.Drain(ctx, func(string) bool { return true })
 		a.cancel()
 		<-a.loopDone
 	}()

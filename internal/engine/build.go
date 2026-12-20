@@ -11,7 +11,7 @@ import (
 
 // BuiltImage is the name of the image that is built from a Dockerfile.
 func BuiltImage(dockerfile string) string {
-	return fmt.Sprintf("github-runner-docker/image-%.6x:latest", sha256.Sum256([]byte(dockerfile)))
+	return fmt.Sprintf("runpier/image-%.6x:latest", sha256.Sum256([]byte(dockerfile)))
 }
 
 // Build makes BuiltImage(dockerfile) with the newest base image. The directory
