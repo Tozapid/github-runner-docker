@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/tozapid/github-runner-docker/internal/core"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
 	"github.com/tozapid/github-runner-docker/internal/update"
 )
@@ -39,13 +40,13 @@ func (u *UI) aboutContent() fyne.CanvasObject {
 	icon := canvas.NewImageFromResource(u.icon)
 	icon.FillMode = canvas.ImageFillContain
 	icon.SetMinSize(fyne.NewSquareSize(112))
-	name := centered(bold(appName))
+	name := centered(bold(core.Name))
 	name.SizeName = theme.SizeNameSubHeadingText
 	what := centered(widget.NewLabel(i18n.T("Runs GitHub Actions runners in containers")))
 	what.Wrapping = fyne.TextWrapWord
 	return container.NewStack(newSurface(colorContent, "", 0),
 		padded(12, 12, 20, 20, container.NewVBox(
-			icon, container.New(tight{}, name, centered(caption(i18n.F("Version %s", u.version)))), what,
+			icon, container.New(tight{}, name, centered(caption(i18n.F("Version %s", u.Version)))), what,
 			link(strings.TrimPrefix(update.RepoURL, "https://"), update.RepoURL),
 			container.NewCenter(container.NewHBox(
 				link(i18n.T("What is new"), update.RepoURL+"/releases"),

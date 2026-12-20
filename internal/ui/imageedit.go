@@ -1,12 +1,9 @@
 package ui
 
 import (
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -16,21 +13,9 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/tozapid/github-runner-docker/internal/config"
+	"github.com/tozapid/github-runner-docker/internal/core"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
 	"github.com/tozapid/github-runner-docker/internal/picker"
-)
-
-const dockerfileTemplate = `FROM ` + config.DefaultImage + `
-USER root
-RUN apt-get update \
- && apt-get install -y --no-install-recommends jq unzip \
- && rm -rf /var/lib/apt/lists/*
-USER runner
-`
-
-var (
-	fromRe   = regexp.MustCompile(`(?im)^\s*FROM\s+\S`)
-	unsafeRe = regexp.MustCompile(`[^a-z0-9.-]+`) // for a file name
 )
 
 type imageMode int
@@ -49,7 +34,7 @@ type imageEdit struct {
 	modes    []imageMode
 	mode     imageMode
 	choice   *widget.Select
-	name     *widget.Entry
+	name     *lineEntry
 	path     string
 	file     *widget.Label
 	text     *widget.Entry
@@ -57,25 +42,10 @@ type imageEdit struct {
 	onChange func() // another image is chosen
 }
 
-// commonImage is used in place of the name of a target, and cannot be one.
-const commonImage = "common image"
-
-func (u *UI) imagesDir() string { return filepath.Join(filepath.Dir(u.cfgPath), "images") }
-
-// dockerfilePath is the place of a Dockerfile written for a repository.
-func (u *UI) dockerfilePath(target string) string {
-	key := strings.ToLower(target)
-	readable := strings.Trim(unsafeRe.ReplaceAllString(key, "-"), ".-")
-	return filepath.Join(u.imagesDir(), fmt.Sprintf("%s-%.3x", readable, sha256.Sum256([]byte(key))), "Dockerfile")
-}
-
 // writeDockerfiles takes the texts by their paths.
 func writeDockerfiles(files map[string]string) error {
 	for path, text := range files {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, []byte(strings.TrimRight(text, "\n")+"\n"), 0o600); err != nil {
+		if err := core.WriteDockerfile(path, text); err != nil {
 			return err
 		}
 	}
@@ -83,7 +53,7 @@ func writeDockerfiles(files map[string]string) error {
 }
 
 func newImageEdit(u *UI, image string, common bool) *imageEdit {
-	e := &imageEdit{u: u, modes: []imageMode{imageName, imageFile, imageText}, name: entry("", config.DefaultImage), file: ellipsis(), onChange: func() {}}
+	e := &imageEdit{u: u, modes: []imageMode{imageName, imageFile, imageText}, name: u.entry("", config.DefaultImage), file: ellipsis(), onChange: func() {}}
 	titles := map[imageMode]string{
 		imageCommon: i18n.T("Common image"), imageName: i18n.T("Ready image"),
 		imageFile: i18n.T("Dockerfile on disk"), imageText: i18n.T("Write a Dockerfile"),
@@ -146,7 +116,7 @@ func (e *imageEdit) load(image string, common bool) {
 	case !config.IsDockerfile(image):
 		e.mode = imageName
 		e.name.SetText(image)
-	case strings.HasPrefix(image, e.u.imagesDir()+string(filepath.Separator)):
+	case e.u.IsOwnDockerfile(image):
 		e.mode = imageText
 		if b, err := os.ReadFile(image); err == nil {
 			e.text.SetText(string(b))
@@ -160,14 +130,9 @@ func (e *imageEdit) load(image string, common bool) {
 // template is the text to start with: the chosen file, if there is one.
 func (e *imageEdit) template() string {
 	if e.path != "" {
-		if b, err := os.ReadFile(e.path); err == nil {
-			return string(b)
-		}
+		return core.DockerfileTemplate(e.path)
 	}
-	if n := strings.TrimSpace(e.name.Text); n != "" {
-		return strings.Replace(dockerfileTemplate, config.DefaultImage, n, 1)
-	}
-	return dockerfileTemplate
+	return core.DockerfileTemplate(strings.TrimSpace(e.name.Text))
 }
 
 func (e *imageEdit) setFile(path string) {
@@ -219,10 +184,10 @@ func (e *imageEdit) value(target string, files map[string]string) (string, error
 		}
 		return e.path, nil
 	case imageText:
-		if !fromRe.MatchString(e.text.Text) {
-			return "", errors.New(i18n.T("the Dockerfile needs a FROM line"))
+		if err := core.CheckDockerfile(e.text.Text); err != nil {
+			return "", err
 		}
-		path := e.u.dockerfilePath(target)
+		path := e.u.DockerfilePath(target)
 		files[path] = e.text.Text
 		return path, nil
 	}

@@ -27,7 +27,21 @@ func program() (string, error) {
 			return app, nil
 		}
 	}
-	return exe, nil
+	return brewLink(exe), nil
+}
+
+// brewLink returns the command of Homebrew for a program installed by its cask:
+// the directory of the program itself changes with every version.
+func brewLink(exe string) string {
+	prefix, _, ok := strings.Cut(exe, "/Caskroom/")
+	if !ok {
+		return exe
+	}
+	link := filepath.Join(prefix, "bin", filepath.Base(exe))
+	if real, err := filepath.EvalSymlinks(link); err != nil || real != exe {
+		return exe
+	}
+	return link
 }
 
 // Enabled is false if autostart belongs to a copy in another place.

@@ -1,6 +1,6 @@
 # GitHub Runner Docker
 
-An application for macOS, Windows and Linux that runs self-hosted GitHub Actions runners in containers. It is controlled from a window and a status bar icon. The interface is native (Go and [Fyne](https://fyne.io)), without a browser or a local web server.
+An application for macOS, Windows and Linux that runs self-hosted GitHub Actions runners in containers. It is controlled from a window and a status bar icon. The interface is native (Go and [Fyne](https://fyne.io)), without a browser or a local web server. It also works [in the terminal](#terminal).
 
 ![Runners](docs/runners.png)
 
@@ -22,15 +22,23 @@ An application for macOS, Windows and Linux that runs self-hosted GitHub Actions
 
 ## Installation
 
-### Homebrew (macOS)
+### Homebrew
 
 ```sh
 brew tap tozapid/github-runner-docker https://github.com/Tozapid/github-runner-docker
 brew trust tozapid/github-runner-docker # Homebrew 7 and later
-brew install --cask github-runner-docker
 ```
 
-To update, run `brew upgrade --cask github-runner-docker`. The application is not notarized by Apple, so the cask removes the quarantine flag from it.
+Then install one of the two builds:
+
+| Command | Interface | Systems |
+| --- | --- | --- |
+| `brew install --cask github-runner-docker` | Window and status bar icon | macOS, Linux with a desktop |
+| `brew install github-runner-docker` | [Terminal](#terminal) | macOS, Linux |
+
+To update, run `brew upgrade --cask github-runner-docker` or `brew upgrade --formula github-runner-docker`. The application is not notarized by Apple, so the cask removes the quarantine flag from it.
+
+On Linux both install the command `github-runner-docker`, so choose one of them. The window needs OpenGL, which a desktop usually has; on a server use the terminal. The cask adds the application to the menu of the desktop.
 
 ### Manual
 
@@ -41,6 +49,20 @@ Download the archive from [Releases](https://github.com/Tozapid/github-runner-do
 - **Linux**: unpack and run `make user-install`. OpenGL and a Secret Service (GNOME Keyring, KWallet) are required. GNOME needs the AppIndicator extension to show the icon. Without the icon, launch the application again to open its window.
 
 The application checks for new versions at launch and once a day. It only tells about them and does not install anything. The check can be turned off in the settings.
+
+## Terminal
+
+The build from `brew install github-runner-docker`, and the archives with `tui` in their names, work only in the terminal. They are a single file without graphics libraries, which suits a server over SSH:
+
+```sh
+github-runner-docker
+```
+
+On macOS and Linux the build with the window can do the same with the option `--tui`.
+
+The terminal and the window use the same settings, sign-in, statistics and log, and only one copy can run at a time. The keys are shown at the bottom of the screen. Runners work while the program is open, so keep it in `tmux` or `screen` to disconnect from a server. On a server without a password store, sign in with `gh`: an entered token would be lost after a restart.
+
+What differs from the window: there is no status bar icon and no opening at login, notifications are a sound of the terminal, and a Dockerfile is written in the program from `$VISUAL` or `$EDITOR`.
 
 ## Signing in
 
@@ -125,7 +147,9 @@ The settings (`config.json`), the statistics (`stats.json`) and the log (`app.lo
 Go (the version is in `go.mod`) and a C compiler are required. Linux also needs `libgl1-mesa-dev xorg-dev libxkbcommon-dev`.
 
 ```sh
-go run .
+go run .             # the window
+go run . --tui       # the terminal
+go run -tags nogui . # the build with the terminal only
 go test ./...
 ENGINE_TEST=docker go test ./internal/engine # with a real container engine
 golangci-lint run
@@ -133,13 +157,22 @@ golangci-lint run
 
 CI also runs `shellcheck`, `actionlint` and `govulncheck`.
 
+| Package | Purpose |
+| --- | --- |
+| `internal/core` | Everything that both interfaces share. A setting added to `Fields` appears in both |
+| `internal/ui` | The window and the status bar icon |
+| `internal/tui` | The terminal |
+| `internal/manager` | Decides which runners to start and stop |
+
+An interface implements `core.Frontend` and only draws. The build with the tag `nogui` must work with `CGO_ENABLED=0`, so `internal/core` and `internal/tui` must not import Fyne.
+
 Texts in the code are English and serve as keys for `internal/i18n/lang/*.json`. A test checks that every text is translated. To add a language, add a file there.
 
 ### Release
 
 The first entry of `CHANGELOG.md`, `## vX.Y.Z`, is the release that a merge to `main` makes. The text of the entry becomes the release notes. If that version is already released, the merge releases nothing. A version below the latest release fails the check.
 
-The workflow builds the archives, creates the tag and the release, and updates the Homebrew cask in `Casks`.
+The workflow builds the archives, creates the tag and the release, and updates the Homebrew cask in `Casks` and the formula in `Formula`.
 
 Set the repository variable `OAUTH_CLIENT_ID` to let users sign in with GitHub without entering a Client ID.
 

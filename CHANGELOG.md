@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.3.0
+
+### Added
+
+- The application also works in the terminal, on macOS, Linux and Windows, with the same functions and settings as the window. `brew install github-runner-docker` installs a build with the terminal only, for macOS and Linux. In the build with the window, use the option `--tui`.
+- `brew install --cask github-runner-docker` also works on Linux.
+
+### Changed
+
+- The window and the terminal share one core (`internal/core`): the life of the application, signing in, the settings and the texts.
+
+### Fixed
+
+- The settings could not be scrolled while the pointer was over a text field.
+
 ## v0.2.1
 
 ### Fixed

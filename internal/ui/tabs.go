@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -12,7 +11,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
+	"github.com/tozapid/github-runner-docker/internal/core"
 	"github.com/tozapid/github-runner-docker/internal/github"
 	"github.com/tozapid/github-runner-docker/internal/i18n"
 	"github.com/tozapid/github-runner-docker/internal/manager"
@@ -38,52 +37,8 @@ func setIcon(o fyne.CanvasObject, icon fyne.Resource) {
 	o.(*fyne.Container).Objects[0].(*fyne.Container).Objects[0].(*widget.Icon).SetResource(icon)
 }
 
-// statusLook returns the icon of a run or a job, and a mark for the tray menu.
-func statusLook(status, conclusion string) (icon fyne.Resource, mark string) {
-	switch {
-	case status == "in_progress":
-		return statusRun, "▶"
-	case status != "completed":
-		return statusWait, "…"
-	case conclusion == "success":
-		return statusOK, "✓"
-	case github.Failed(conclusion):
-		return statusFail, "✗"
-	}
-	return statusOther, "–"
-}
-
-func ago(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return i18n.T("just now")
-	case d < time.Hour:
-		return i18n.F("%d min ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return i18n.F("%d h ago", int(d.Hours()))
-	}
-	return t.Local().Format("02.01.2006 15:04")
-}
-
-func duration(from, to time.Time) string {
-	if from.IsZero() {
-		return ""
-	}
-	if to.Before(from) {
-		to = time.Now()
-	}
-	return " · " + to.Sub(from).Round(time.Second).String()
-}
-
-func targetTitle(t manager.Target) string {
-	if t.Name == config.AllRepos {
-		return fmt.Sprintf("%s (%d)", allReposTitle(), t.Repos)
-	}
-	return t.Name
+func lookIcon(l core.Look) fyne.Resource {
+	return []fyne.Resource{statusOther, statusOK, statusFail, statusRun, statusWait, statusWarn}[l]
 }
 
 type runnersTab struct {
@@ -99,39 +54,13 @@ func newRunnersTab() *runnersTab {
 	t := &runnersTab{}
 	t.targets = newList(func() []manager.Target { return t.snap.Targets }, newRow,
 		func(x manager.Target, o fyne.CanvasObject) {
-			res := statusOK
-			text := i18n.F("Ready: %d · Busy: %d · Queued: %d · Warm: %d, cold: up to %d",
-				x.Idle, x.Busy, x.Queued, x.Warm, x.Cold)
-			if x.BackoffUntil.After(time.Now()) {
-				text += i18n.F(" · retry after a failure at %s", x.BackoffUntil.Format("15:04:05"))
-				res = statusWarn
-			}
-			if len(x.Missing) > 0 {
-				text = i18n.F("Queued jobs need labels: %s", strings.Join(x.Missing, ", ")) + " · " + text
-				res = statusWarn
-			}
-			if x.Err != "" {
-				text = x.Err
-				res = statusFail
-			}
-			setRow(o, res, targetTitle(x), text)
+			look, title, text := core.Target(x)
+			setRow(o, lookIcon(look), title, text)
 		})
 	t.list = newList(func() []manager.Runner { return t.snap.Runners }, newRow,
 		func(r manager.Runner, o fyne.CanvasObject) {
-			var icon fyne.Resource
-			var text string
-			switch r.State {
-			case manager.Busy:
-				icon, text = statusRun, i18n.T("running a job")
-				if r.Job != "" {
-					text = i18n.F("running “%s”", r.Job)
-				}
-			case manager.Idle:
-				icon, text = statusOK, i18n.T("waiting for a job")
-			default:
-				icon, text = statusWait, i18n.T("starting")
-			}
-			setRow(o, icon, r.Name, i18n.F("%s · %s · created %s", r.Target, text, ago(r.Created)))
+			look, text := core.Runner(r)
+			setRow(o, lookIcon(look), r.Name, text)
 		})
 	t.idle, t.busy = newTile(statusOK, i18n.T("Ready")), newTile(statusRun, i18n.T("Busy"))
 	t.queued = newTile(statusWait, i18n.T("Queued jobs"))
@@ -144,10 +73,10 @@ func newRunnersTab() *runnersTab {
 
 func (t *runnersTab) set(s manager.Snapshot) {
 	t.snap = s
-	n := sum(s)
-	t.idle.value.SetText(strconv.Itoa(n.idle))
-	t.busy.value.SetText(strconv.Itoa(n.busy))
-	t.queued.value.SetText(strconv.Itoa(n.queued))
+	n := core.Sum(s)
+	t.idle.value.SetText(strconv.Itoa(n.Idle))
+	t.busy.value.SetText(strconv.Itoa(n.Busy))
+	t.queued.value.SetText(strconv.Itoa(n.Queued))
 	t.targets.Refresh()
 	t.list.Refresh()
 }
@@ -169,9 +98,8 @@ func newRunsTab(u *UI) *runsTab {
 	t := &runsTab{u: u, title: ellipsis()}
 	t.list = newList(func() []github.Run { return t.runs }, newRow,
 		func(r github.Run, o fyne.CanvasObject) {
-			icon, _ := statusLook(r.Status, r.Conclusion)
-			setRow(o, icon, fmt.Sprintf("%s #%d · %s", r.Name, r.Number, r.Title),
-				fmt.Sprintf("%s · %s · %s · %s", manager.StatusText(r.Status, r.Conclusion), r.Repo, r.Branch, ago(r.Created)))
+			look, title, text := core.WorkflowRun(r)
+			setRow(o, lookIcon(look), title, text)
 		})
 	t.list.OnSelected = func(i widget.ListItemID) {
 		if i >= len(t.runs) || t.runs[i].ID == t.selected {
@@ -183,23 +111,15 @@ func newRunsTab(u *UI) *runsTab {
 	}
 	t.jobList = newList(func() []github.Job { return t.jobs }, newRow,
 		func(j github.Job, o fyne.CanvasObject) {
-			text := manager.StatusText(j.Status, j.Conclusion)
-			if j.Status != "queued" {
-				text += duration(j.Started, j.Completed)
-			}
-			if j.RunnerName != "" {
-				text += " · " + j.RunnerName
-			}
-			icon, _ := statusLook(j.Status, j.Conclusion)
-			setRow(o, icon, j.Name, text)
+			look, text := core.Job(j)
+			setRow(o, lookIcon(look), j.Name, text)
 		})
 	t.jobList.OnSelected = func(i widget.ListItemID) {
 		t.jobList.Unselect(i)
 		if i >= len(t.jobs) {
 			return
 		}
-		// GitHub has the log only after the end of the job.
-		if j, r := t.jobs[i], t.current(); j.Status == "completed" && j.Conclusion != "skipped" && r != nil {
+		if j, r := t.jobs[i], t.current(); core.HasLog(j) && r != nil {
 			u.showLog(r.Repo, j)
 		} else {
 			u.open(j.URL)
@@ -260,13 +180,13 @@ func (t *runsTab) clear() {
 }
 
 func (t *runsTab) loadJobs() {
-	r, gh := t.current(), t.u.gh
+	r, gh := t.current(), t.u.GH
 	if r == nil || gh == nil {
 		return
 	}
 	t.title.SetText(fmt.Sprintf("%s #%d", r.Name, r.Number))
 	t.open.Enable()
-	label, _, _ := controlOf(gh, *r)
+	label, _, _ := core.Control(gh, *r)
 	t.again.SetText(label)
 	t.again.Show()
 	id, repo := r.ID, r.Repo
