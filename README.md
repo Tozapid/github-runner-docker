@@ -135,6 +135,9 @@ While jobs are running, the computer does not go to sleep because of inactivity.
 
 - **Public repositories.** A pull request from a fork can run foreign code on your computer. Require approval for all external contributors in the Actions settings, or do not use such repositories.
 - **Docker access** for jobs is off. It is needed for `docker build`, `container:` and `services:`, but gives a job full control over Docker. It may not be enough for `container:` and `services:`, because paths inside the runner container differ from those of the host.
+- **Access from this computer.** Runners open no ports and connect only to GitHub. With **Protect runners from this computer**, which is on by default, a runner is removed together with its job when somebody connects to its container (`docker exec`, `cp`, `attach`, `export`, `commit`), and a notification tells about it. This works only with Docker and while the application is open.
+
+  It is an alarm, not a wall. A short command can read something before the runner is removed, and whoever administers the computer can read the memory and the disk of containers without these commands. For secrets that the users of the computer must not get, use a separate machine or the runners of GitHub, and prefer short-lived credentials (OIDC) to permanent keys.
 - Containers are Linux only: jobs for macOS and Windows do not run.
 - For an organization, the queue is read in the 30 most recently pushed repositories.
 

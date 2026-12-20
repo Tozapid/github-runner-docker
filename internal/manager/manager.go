@@ -54,6 +54,7 @@ type Engine interface {
 	Pull(ctx context.Context, image string) error
 	HasImage(ctx context.Context, image string) bool
 	Build(ctx context.Context, dockerfile string, full bool) error
+	Watch(ctx context.Context, since time.Time, found func(engine.Access)) error
 }
 
 // Power is the state of the computer.
@@ -141,6 +142,7 @@ type Manager struct {
 	tickCancel context.CancelFunc
 	background context.Context // for work that outlives a check
 	images     map[string]*imageState
+	expelled   map[string]bool // IDs of containers removed by the guard
 
 	work sync.Mutex // held while containers are being changed; guards the rest
 
@@ -155,6 +157,7 @@ type Manager struct {
 	lastErr      map[string]string
 	pausedUntil  time.Time
 	own          ownRepos
+	guard        guard
 }
 
 // New creates a manager. Callbacks are called from other goroutines.
@@ -162,7 +165,7 @@ func New(cfg config.Config, detect func(context.Context, string) (Engine, error)
 	return &Manager{
 		cfg: cfg, enabled: cfg.StartOnLaunch, detect: detect, onState: onState, onEvent: onEvent,
 		wake:       make(chan struct{}, 1),
-		background: context.Background(), images: map[string]*imageState{},
+		background: context.Background(), images: map[string]*imageState{}, expelled: map[string]bool{},
 		busySeen: map[string]bool{}, jobs: map[string]github.Job{}, offlineSince: map[string]time.Time{},
 		backoffs: map[string]*backoff{}, activeRuns: map[int64]bool{}, lastErr: map[string]string{},
 	}
@@ -298,6 +301,7 @@ func (m *Manager) tick(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	m.watch(e.cfg.Guard, eng)
 	errText := m.report(i18n.T("Containers"), engErr)
 	e.eng, e.byTarget = eng, groupByTarget(containers)
 	if eng != nil && e.enabled {

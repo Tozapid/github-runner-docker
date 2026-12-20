@@ -20,7 +20,7 @@ func TestRunArgs(t *testing.T) {
 			t.Errorf("%q is missing in %s", want, s)
 		}
 	}
-	if !strings.HasSuffix(s, "img /home/runner/run.sh") || strings.Contains(s, "docker.sock") {
+	if !strings.HasSuffix(s, "img /bin/bash -c "+startScript) || strings.Contains(s, "docker.sock") {
 		t.Error(s)
 	}
 }
@@ -36,7 +36,8 @@ case "$1" in
 ps) echo aaa; echo bbb;;
 inspect) echo '[{"Id":"aaa","Name":"/r1","State":{"Running":false,"Status":"exited","ExitCode":3},"Config":{"Labels":{"` + labelTarget + `":"o/r","` + labelID + `":"42","` + labelCreated + `":"100"}}}]'
  echo "no such object: bbb" >&2; exit 1;;
-run) echo "v=$ACTIONS_RUNNER_INPUT_JITCONFIG" > "$0.env";;
+run) echo "$@" > "$0.run";;
+exec) cat > "$0.stdin";;
 esac`
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -53,7 +54,25 @@ esac`
 	if err := c.Run(context.Background(), Spec{Name: "x", JITConfig: "J"}); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p + ".env"); strings.TrimSpace(string(b)) != "v=J" {
-		t.Fatalf("env: %q", b)
+	if b, _ := os.ReadFile(p + ".stdin"); string(b) != "J\n" {
+		t.Fatalf("stdin: %q", b)
+	}
+	if b, _ := os.ReadFile(p + ".run"); !strings.HasPrefix(string(b), "run --no-healthcheck -d --name x ") {
+		t.Fatalf("run: %q", b)
+	}
+}
+
+func TestAccess(t *testing.T) {
+	for action, want := range map[string]string{
+		"exec_create: sh -c env": "docker exec sh -c env", "attach": "docker attach", "archive-path": "docker cp",
+		"exec_create: /bin/bash -c " + sendScript: "", "exec_start: sh": "", "kill": "", "start": "", "die": "",
+	} {
+		e := dockerEvent{Action: action}
+		e.Actor.ID = "id"
+		e.Actor.Attributes = map[string]string{"name": "grd-1", labelTarget: "o/r", labelID: "7"}
+		a, ok := e.access()
+		if ok != (want != "") || ok && (a.How != want || a.ID != "id" || a.Name != "grd-1" || a.Target != "o/r" || a.RunnerID != 7) {
+			t.Errorf("%s: %v %+v", action, ok, a)
+		}
 	}
 }

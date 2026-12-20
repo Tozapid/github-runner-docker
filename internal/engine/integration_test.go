@@ -124,3 +124,65 @@ func TestRealBuild(t *testing.T) {
 		}
 	}
 }
+
+// TestRealSecrecy starts a runner that only prints its JIT config.
+func TestRealSecrecy(t *testing.T) {
+	ctx := t.Context()
+	c := realEngine(t)
+	file := filepath.Join(t.TempDir(), "Dockerfile")
+	text := "FROM " + testImage + "\nHEALTHCHECK --interval=1s CMD true\n" +
+		`RUN printf '#!/bin/bash\necho "got ${#ACTIONS_RUNNER_INPUT_JITCONFIG}"; exec sleep 60\n' > /home/runner/run.sh` + "\n"
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Build(ctx, file, false); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := context.WithoutCancel(ctx)
+	defer func() { _, _ = c.run(cleanup, time.Minute, "image", "rm", "-f", BuiltImage(file)) }()
+
+	found := make(chan Access, 10)
+	if c.Name == "docker" {
+		since := time.Now()
+		go func() { _ = c.Watch(ctx, since, func(a Access) { found <- a }) }()
+	}
+	const name = "grd-secrecy-test"
+	secret := strings.Repeat("SECRET", 2000) // more than a pipe takes at once
+	defer func() { _ = c.Remove(cleanup, name) }()
+	if err := c.Run(ctx, Spec{Name: name, Target: "o/secrecy", RunnerID: 7, JITConfig: secret, Image: BuiltImage(file)}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second) // for the health check that must not run
+	if log, err := c.Logs(ctx, name, 10); err != nil || log != "got 12000" {
+		t.Fatal(log, err)
+	}
+	if out, err := c.run(ctx, time.Minute, "inspect", name); err != nil || strings.Contains(out, "SECRET") {
+		t.Fatal("the config is visible from outside", err)
+	}
+	if c.Name != "docker" {
+		return
+	}
+	if len(found) != 0 {
+		t.Fatalf("own work is reported: %+v", <-found)
+	}
+	for want, args := range map[string][]string{
+		"docker exec ls -A /tmp": {"exec", name, "ls", "-A", "/tmp"},
+		"docker cp":              {"cp", name + ":/etc/hostname", filepath.Join(t.TempDir(), "x")},
+	} {
+		out, err := c.run(ctx, time.Minute, args...)
+		if err != nil || out != "" {
+			t.Fatal("the pipe is left:", out, err)
+		}
+		select {
+		case a := <-found:
+			if a.How != want || a.Name != name || a.Target != "o/secrecy" || a.RunnerID != 7 {
+				t.Fatalf("%+v", a)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("not noticed:", want)
+		}
+		for len(found) > 0 {
+			<-found
+		}
+	}
+}

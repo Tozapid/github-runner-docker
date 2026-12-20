@@ -79,6 +79,8 @@ func Fields() []Field {
 		{Section: SectionContainers, Title: i18n.T("Docker access"), Hint: i18n.T("Jobs will be able to control Docker on this computer"),
 			Question: i18n.T("Any job will be able to control Docker and through it get\nfull access to this computer. Enable this only for trusted repositories."),
 			Bool:     func(c *config.Config) *bool { return &c.DockerSocket }},
+		{Section: SectionContainers, Title: i18n.T("Protect runners from this computer"), Hint: i18n.T("A runner is removed, with its job, when somebody connects to it: docker exec, cp, attach"),
+			Bool: func(c *config.Config) *bool { return &c.Guard }},
 		{Section: SectionContainers, Title: i18n.T("Cache"), Volumes: true, Hint: i18n.T("Keeps downloads of jobs: Terraform, npm, pip, Go, setup actions"),
 			Question: i18n.T("A job will be able to leave files for later jobs of the same repository.\nEnable this only if you trust everyone who can run jobs there."),
 			Bool:     func(c *config.Config) *bool { return &c.Cache }},
