@@ -3,12 +3,14 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -96,7 +98,6 @@ type Snapshot struct {
 	Targets  []Target
 	Runners  []Runner
 	Runs     []github.Run
-	Updated  time.Time
 }
 
 type Event struct {
@@ -104,6 +105,16 @@ type Event struct {
 	Error  bool
 	Notify bool // worth a system notification
 	Text   string
+}
+
+// env is what one check works with.
+type env struct {
+	cfg      config.Config
+	gh       GitHub
+	eng      Engine // nil if it is not available
+	enabled  bool   // runners may be started
+	fresh    map[string]repoScan
+	byTarget map[string][]engine.Container
 }
 
 type backoff struct {
@@ -196,11 +207,11 @@ func (m *Manager) SetEnabled(on bool) {
 	m.enabled = on
 	m.mu.Unlock()
 	if on {
-		m.event(false, false, "%s", i18n.T("Runners are enabled"))
+		m.info(i18n.T("Runners are enabled"))
 	} else {
-		m.event(false, false, "%s", i18n.T("Runners are paused"))
+		m.info(i18n.T("Runners are paused"))
 	}
-	m.update(func(*Snapshot) {})
+	m.publish()
 	m.Wake()
 }
 
@@ -220,9 +231,15 @@ func (m *Manager) update(f func(*Snapshot)) {
 	m.onState(s)
 }
 
-func (m *Manager) event(isErr, notify bool, format string, a ...any) {
-	m.onEvent(Event{Time: time.Now(), Error: isErr, Notify: notify, Text: fmt.Sprintf(format, a...)})
+// publish sends the snapshot again after a change outside of it.
+func (m *Manager) publish() { m.update(func(*Snapshot) {}) }
+
+func (m *Manager) event(isErr, notify bool, text string) {
+	m.onEvent(Event{Time: time.Now(), Error: isErr, Notify: notify, Text: text})
 }
+
+func (m *Manager) info(text string) { m.event(false, false, text) }
+func (m *Manager) fail(text string) { m.event(true, false, text) }
 
 // report logs an error once until it changes or goes away.
 func (m *Manager) report(key string, err error) string {
@@ -234,7 +251,7 @@ func (m *Manager) report(key string, err error) string {
 	if m.lastErr[key] != s {
 		m.lastErr[key] = s
 		// Nothing works without access, and the window may be closed.
-		m.event(true, github.IsStatus(err, 401), "%s: %s", key, s)
+		m.event(true, github.IsStatus(err, http.StatusUnauthorized), key+": "+s)
 	}
 	return s
 }
@@ -264,95 +281,56 @@ func (m *Manager) Loop(ctx context.Context) {
 
 func (m *Manager) tick(ctx context.Context) {
 	m.mu.Lock()
-	cfg, gh, enabled := m.cfg, m.gh, m.enabled && !m.draining
+	e := env{cfg: m.cfg, gh: m.gh, enabled: m.enabled && !m.draining, fresh: map[string]repoScan{}}
 	m.mu.Unlock()
-	if gh == nil {
+	if e.gh == nil {
 		m.keepAwake(false)
 		return
 	}
 	if time.Now().Before(m.pausedUntil) {
 		return
 	}
-	if m.onBattery(cfg) {
-		enabled = false
+	if m.onBattery(e.cfg) {
+		e.enabled = false
 	}
-
-	eng, containers, engErr := m.containers(ctx, cfg.Engine)
+	eng, containers, engErr := m.containers(ctx, e.cfg.Engine)
 	if ctx.Err() != nil {
 		return
 	}
 	errText := m.report(i18n.T("Containers"), engErr)
-	if eng != nil && enabled {
-		m.refreshImages(cfg, eng)
+	e.eng, e.byTarget = eng, groupByTarget(containers)
+	if eng != nil && e.enabled {
+		m.refreshImages(e.cfg, eng)
 	}
 
-	fresh := map[string]repoScan{} // shared by targets
-	var ownErr error
-	for _, t := range cfg.Targets {
-		if t.Name == config.AllRepos {
-			ownErr = m.own.list(ctx, gh, cfg)
-		}
+	ownErr := m.listOwn(ctx, e)
+	targets := e.cfg.Targets
+	if ownErr == nil { // otherwise it is not known what was removed
+		targets = append(slices.Clip(targets), m.removedTargets(e.cfg, containers)...)
 	}
-
-	// Containers of a target that was removed from settings still need care.
-	targets := append([]config.Target(nil), cfg.Targets...)
-	known := map[string]bool{}
-	for _, t := range targets {
-		known[t.Name] = true
-		if t.Name == config.AllRepos {
-			for _, r := range m.own.repos {
-				known[r] = true
-			}
-		}
-	}
-	byTarget := map[string][]engine.Container{}
-	for _, c := range containers {
-		byTarget[c.Target] = append(byTarget[c.Target], c)
-		// If the list of own repositories is unknown, so is what was removed.
-		if !known[c.Target] && c.Target != "" && ownErr == nil {
-			known[c.Target] = true
-			targets = append(targets, config.Target{Name: c.Target})
-		}
-	}
-
 	var (
 		states  []Target
 		runners []Runner
 	)
 	for i, t := range targets {
+		removed := i >= len(e.cfg.Targets)
 		st := Target{Name: t.Name, Warm: t.Warm, Cold: t.Cold}
-		removed := i >= len(cfg.Targets)
-		err := func() error {
-			if t.Name == config.AllRepos {
-				if ownErr != nil {
-					return ownErr
-				}
-				rs, err := m.reconcileOwn(ctx, cfg, gh, eng, t, enabled, fresh, byTarget, &st)
-				runners = append(runners, rs...)
-				return err
-			}
-			var jobs []github.Job
-			if !removed {
-				var err error
-				if jobs, err = m.collect(ctx, gh, t, fresh); err != nil {
-					return err
-				}
-			}
-			st.Missing = missingLabels(jobs, runnerLabels(t.Labels))
-			if eng == nil {
-				st.Queued = countQueued(jobs, runnerLabels(t.Labels))
-				return nil
-			}
-			rs, err := m.reconcile(ctx, cfg, gh, eng, t, enabled && !removed, jobs, byTarget[t.Name], &st)
-			runners = append(runners, rs...)
-			return err
-		}()
+		var rs []Runner
+		var err error
+		switch {
+		case t.Name != config.AllRepos:
+			rs, err = m.serve(ctx, e, t, removed, &st)
+		case ownErr != nil:
+			err = ownErr
+		default:
+			rs, err = m.serveOwn(ctx, e, t, &st)
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		var ge *github.Error
-		if errors.As(err, &ge) && !ge.RetryAt.IsZero() {
-			m.pausedUntil = ge.RetryAt
+		runners = append(runners, rs...)
+		if until := github.RetryAt(err); !until.IsZero() {
+			m.pausedUntil = until
 		}
 		st.Err = m.report(t.Name, err)
 		if err == nil {
@@ -363,28 +341,58 @@ func (m *Manager) tick(ctx context.Context) {
 		}
 	}
 	m.prune(containers)
-	m.keepAwake(cfg.KeepAwake && len(m.busySeen) > 0)
+	m.keepAwake(e.cfg.KeepAwake && len(m.busySeen) > 0)
 
-	runs := map[int64]github.Run{}
-	for _, scans := range []map[string]repoScan{m.own.scans, fresh} {
-		for _, s := range scans {
-			for _, r := range s.runs {
-				runs[r.ID] = r
-			}
-		}
-	}
-	list := make([]github.Run, 0, len(runs))
-	for _, r := range runs {
-		list = append(list, r)
+	runs := m.knownRuns(e.fresh)
+	for _, r := range slices.Backward(runs) { // in the order of time
 		m.trackRun(r)
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Created.After(list[j].Created) })
-	if len(list) > shownRuns {
-		list = list[:shownRuns]
 	}
 	m.update(func(s *Snapshot) {
 		s.Err, s.Battery = errText, m.battery
-		s.Targets, s.Runners, s.Runs, s.Updated = states, runners, list, time.Now()
+		s.Targets, s.Runners, s.Runs = states, runners, runs[:min(len(runs), shownRuns)]
+	})
+}
+
+func groupByTarget(containers []engine.Container) map[string][]engine.Container {
+	byTarget := map[string][]engine.Container{}
+	for _, c := range containers {
+		byTarget[c.Target] = append(byTarget[c.Target], c)
+	}
+	return byTarget
+}
+
+// removedTargets returns targets that are not in the settings any more but
+// still have containers, which need care.
+func (m *Manager) removedTargets(cfg config.Config, containers []engine.Container) []config.Target {
+	known := map[string]bool{"": true}
+	for _, t := range cfg.Targets {
+		known[t.Name] = true
+	}
+	for _, r := range m.own.repos {
+		known[r] = true
+	}
+	var removed []config.Target
+	for _, c := range containers {
+		if !known[c.Target] {
+			known[c.Target] = true
+			removed = append(removed, config.Target{Name: c.Target})
+		}
+	}
+	return removed
+}
+
+// knownRuns returns the runs of all repositories, the newest first.
+func (m *Manager) knownRuns(fresh map[string]repoScan) []github.Run {
+	byID := map[int64]github.Run{}
+	for _, scans := range []map[string]repoScan{m.own.scans, fresh} {
+		for _, s := range scans {
+			for _, r := range s.runs {
+				byID[r.ID] = r
+			}
+		}
+	}
+	return slices.SortedFunc(maps.Values(byID), func(a, b github.Run) int {
+		return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
 	})
 }
 
@@ -405,19 +413,33 @@ func (m *Manager) containers(ctx context.Context, name string) (Engine, []engine
 	return m.eng, list, nil
 }
 
+// serve takes care of a target other than config.AllRepos.
+func (m *Manager) serve(ctx context.Context, e env, t config.Target, removed bool, st *Target) ([]Runner, error) {
+	if removed {
+		e.enabled = false
+		return m.reconcile(ctx, e, t, nil, st)
+	}
+	jobs, err := collect(ctx, e, t)
+	if err != nil {
+		return nil, err
+	}
+	st.Missing = missingLabels(jobs, runnerLabels(t.Labels))
+	return m.reconcile(ctx, e, t, jobs, st)
+}
+
 // collect reads recent runs of the target and returns jobs of unfinished ones.
-func (m *Manager) collect(ctx context.Context, gh GitHub, t config.Target, fresh map[string]repoScan) ([]github.Job, error) {
+func collect(ctx context.Context, e env, t config.Target) ([]github.Job, error) {
 	repos := []string{t.Name}
 	if t.IsOrg() {
 		var err error
-		if repos, err = gh.OrgRepos(ctx, t.Name, orgRepoLimit); err != nil {
+		if repos, err = e.gh.OrgRepos(ctx, t.Name, orgRepoLimit); err != nil {
 			return nil, err
 		}
 	}
-	scanRepos(ctx, gh, repos, fresh)
+	scanRepos(ctx, e.gh, repos, e.fresh)
 	var all []github.Job
 	for _, repo := range repos {
-		s := fresh[strings.ToLower(repo)]
+		s := e.fresh[strings.ToLower(repo)]
 		if s.err != nil {
 			return nil, s.err
 		}
@@ -433,20 +455,18 @@ func (m *Manager) trackRun(r github.Run) {
 	}
 	if m.activeRuns[r.ID] {
 		delete(m.activeRuns, r.ID)
-		failed := r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "startup_failure"
-		m.event(failed, true, "%s: %s #%d — %s", r.Repo, r.Name, r.Number, StatusText(r.Status, r.Conclusion))
+		m.event(github.Failed(r.Conclusion), true, fmt.Sprintf("%s: %s #%d — %s", r.Repo, r.Name, r.Number, StatusText(r.Status, r.Conclusion)))
 	}
 }
 
 // reconcile brings the number of runners of one target to the planned one.
-func (m *Manager) reconcile(ctx context.Context, cfg config.Config, gh GitHub, eng Engine, t config.Target, enabled bool,
-	jobs []github.Job, containers []engine.Container, st *Target) ([]Runner, error) {
-
-	if !enabled && len(containers) == 0 {
-		st.Queued = countQueued(jobs, runnerLabels(t.Labels))
+func (m *Manager) reconcile(ctx context.Context, e env, t config.Target, jobs []github.Job, st *Target) ([]Runner, error) {
+	containers := e.byTarget[t.Name]
+	st.Queued = countQueued(jobs, runnerLabels(t.Labels))
+	if e.eng == nil || (!e.enabled && len(containers) == 0) {
 		return nil, nil
 	}
-	remote, err := gh.Runners(ctx, t.Name)
+	remote, err := e.gh.Runners(ctx, t.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -467,36 +487,22 @@ func (m *Manager) reconcile(ctx context.Context, cfg config.Config, gh GitHub, e
 
 	var alive []Runner
 	idle := map[string]engine.Container{}
-	slots := map[int]bool{}
-	now := time.Now()
+	slots := map[int]bool{} // cache volumes in use
 	for _, c := range containers {
 		if !c.Running {
-			m.finish(ctx, gh, eng, t.Name, c, b)
+			m.finish(ctx, e, c, b)
 			continue
 		}
 		slots[c.CacheSlot] = true
+		v := Runner{Name: c.Name, Target: t.Name, Job: m.jobs[c.Name].Name, Created: c.Created}
 		r, registered := byID[c.RunnerID]
-		v := Runner{Name: c.Name, Target: t.Name, State: Starting, Job: m.jobs[c.Name].Name, Created: c.Created}
-		switch {
-		case r.Busy || v.Job != "" || (!registered && m.busySeen[c.Name]):
-			// GitHub forgets the runner a bit earlier than its container exits.
-			v.State = Busy
-			m.busySeen[c.Name] = true
-			delete(m.offlineSince, c.Name)
-		case r.Status == "online":
-			v.State = Idle
-			delete(m.offlineSince, c.Name)
-		default:
-			since, ok := m.offlineSince[c.Name]
-			if !ok {
-				m.offlineSince[c.Name] = now
-			} else if now.Sub(since) > offlineLimit {
-				m.event(true, false, i18n.T("%s: runner %s is not connected to GitHub, restarting"), t.Name, c.Name)
-				if err := m.stop(ctx, gh, eng, t.Name, c); err != nil {
-					return alive, err
-				}
-				continue
+		v.State = m.state(c.Name, r, registered)
+		if v.State == Starting && time.Since(m.offlineSince[c.Name]) > offlineLimit {
+			m.fail(i18n.F("%s: runner %s is not connected to GitHub, restarting", t.Name, c.Name))
+			if err := stop(ctx, e, c); err != nil {
+				return alive, err
 			}
+			continue
 		}
 		if v.State == Busy {
 			st.Busy++
@@ -507,62 +513,94 @@ func (m *Manager) reconcile(ctx context.Context, cfg config.Config, gh GitHub, e
 		alive = append(alive, v)
 	}
 
-	labels := runnerLabels(t.Labels)
-	st.Queued = countQueued(jobs, labels)
 	warm, cold := t.Warm, t.Cold
-	if !enabled {
+	if !e.enabled {
 		warm, cold = 0, 0
 	}
 	n := plan(warm, cold, st.Queued, st.Idle, st.Busy)
+	if n < 0 {
+		return m.stopIdle(ctx, e, alive, idle, -n, st)
+	}
+	if n > 0 {
+		started, err := m.startRunners(ctx, e, t, n, slots, b, st)
+		return append(alive, started...), err
+	}
+	return alive, nil
+}
 
-	for i := 0; i < len(alive) && n < 0; i++ {
-		c, ok := idle[alive[i].Name]
-		if !ok || (enabled && now.Sub(c.Created) < idleGrace) {
+// state finds out what a runner with a running container does, and since when
+// it is not connected. r is empty if the runner is not registered.
+func (m *Manager) state(name string, r github.Runner, registered bool) State {
+	// GitHub forgets the runner a bit earlier than its container exits.
+	if _, hasJob := m.jobs[name]; r.Busy || hasJob || (!registered && m.busySeen[name]) {
+		m.busySeen[name] = true
+		delete(m.offlineSince, name)
+		return Busy
+	}
+	if r.Status == "online" {
+		delete(m.offlineSince, name)
+		return Idle
+	}
+	if _, ok := m.offlineSince[name]; !ok {
+		m.offlineSince[name] = time.Now()
+	}
+	return Starting
+}
+
+// stopIdle stops up to n runners and returns the others.
+func (m *Manager) stopIdle(ctx context.Context, e env, alive []Runner, idle map[string]engine.Container, n int, st *Target) ([]Runner, error) {
+	var left []Runner
+	for i, r := range alive {
+		c, ok := idle[r.Name]
+		if n == 0 || !ok || (e.enabled && time.Since(c.Created) < idleGrace) {
+			left = append(left, r)
 			continue
 		}
-		n++
-		err := m.stop(ctx, gh, eng, t.Name, c)
-		if github.IsStatus(err, 422) { // has just got a job
+		n--
+		err := stop(ctx, e, c)
+		if github.IsStatus(err, http.StatusUnprocessableEntity) { // has just got a job
+			left = append(left, r)
 			continue
 		}
 		if err != nil {
-			return alive, err
+			return append(left, alive[i:]...), err
 		}
-		m.event(false, false, i18n.T("%s: runner %s stopped"), t.Name, c.Name)
+		m.info(i18n.F("%s: runner %s stopped", c.Target, c.Name))
 		st.Idle--
-		alive = append(alive[:i], alive[i+1:]...)
-		i--
 	}
+	return left, nil
+}
 
-	spec := engine.Spec{Target: t.Name, CPUs: cfg.CPUs, Memory: cfg.Memory, DockerSocket: cfg.DockerSocket}
-	if n > 0 && now.Before(b.until) {
+// startRunners starts n runners, unless the image is not ready or the last
+// ones failed.
+func (m *Manager) startRunners(ctx context.Context, e env, t config.Target, n int, slots map[int]bool, b *backoff, st *Target) ([]Runner, error) {
+	if time.Now().Before(b.until) {
 		st.BackoffUntil = b.until
-		return alive, nil
+		return nil, nil
 	}
-	if n > 0 {
-		name, err := m.ensureImage(ctx, eng, imageOf(cfg, t))
-		if err != nil || name == "" {
-			return alive, err
-		}
-		spec.Image = name
+	image, err := m.ensureImage(ctx, e.eng, imageOf(e.cfg, t))
+	if err != nil || image == "" {
+		return nil, err
 	}
+	spec := engine.Spec{Target: t.Name, Image: image, CPUs: e.cfg.CPUs, Memory: e.cfg.Memory, DockerSocket: e.cfg.DockerSocket}
+	var started []Runner
 	for ; n > 0 && ctx.Err() == nil && m.isEnabled(); n-- {
-		if cfg.Cache {
+		if e.cfg.Cache {
 			for spec.CacheSlot = 1; slots[spec.CacheSlot]; {
 				spec.CacheSlot++
 			}
 			slots[spec.CacheSlot] = true
 		}
-		r, err := m.start(ctx, gh, eng, spec, labels)
+		r, err := start(ctx, e, spec, runnerLabels(t.Labels))
 		if err != nil {
 			b.fail()
-			return alive, err
+			return started, err
 		}
 		st.Idle++
-		alive = append(alive, r)
-		m.event(false, false, i18n.T("%s: runner %s started"), t.Name, r.Name)
+		started = append(started, r)
+		m.info(i18n.F("%s: runner %s started", t.Name, r.Name))
 	}
-	return alive, nil
+	return started, nil
 }
 
 func (b *backoff) fail() {
@@ -572,32 +610,30 @@ func (b *backoff) fail() {
 }
 
 // finish removes an exited container and finds out if it did its work.
-func (m *Manager) finish(ctx context.Context, gh GitHub, eng Engine, target string, c engine.Container, b *backoff) {
+func (m *Manager) finish(ctx context.Context, e env, c engine.Container, b *backoff) {
 	// The exit code is not reliable: run.sh returns 0 after a fatal error.
-	log, _ := eng.Logs(ctx, c.ID, 5000) // the runner prints its diagnostics too
-	ok := m.busySeen[c.Name]
-	if !ok {
-		// A short job could be missed between two polls.
-		ok = strings.Contains(log, "Running job:")
-		if !ok {
-			b.fail()
-			m.event(true, false, i18n.T("%s: runner %s exited without a job (code %d): %s"), target, c.Name, c.ExitCode, lastLines(log, 3))
-		}
-	}
-	if ok {
+	log, _ := e.eng.Logs(ctx, c.ID, 5000) // the runner prints its diagnostics too
+	// A short job could be missed between two polls.
+	worked := m.busySeen[c.Name] || strings.Contains(log, "Running job:")
+	if worked {
 		*b = backoff{}
-		m.event(false, false, i18n.T("%s: runner %s finished its job"), target, c.Name)
+		m.info(i18n.F("%s: runner %s finished its job", c.Target, c.Name))
+	} else {
+		b.fail()
+		m.fail(i18n.F("%s: runner %s exited without a job (code %d): %s", c.Target, c.Name, c.ExitCode, lastLines(log, 3)))
 	}
-	if err := m.stop(ctx, gh, eng, target, c); err != nil && ctx.Err() == nil {
-		m.event(true, false, i18n.T("%s: cannot remove runner %s: %v"), target, c.Name, err)
-	} else if ok && err == nil && m.OnJob != nil {
+	err := stop(ctx, e, c)
+	if err != nil && ctx.Err() == nil {
+		m.fail(i18n.F("%s: cannot remove runner %s: %v", c.Target, c.Name, err))
+	}
+	if err == nil && worked && m.OnJob != nil {
 		m.OnJob(finishedJob(log, m.jobs[c.Name]))
 	}
 }
 
 func lastLines(s string, n int) string {
 	var lines []string
-	for _, l := range strings.Split(strings.TrimSpace(s), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSpace(s), "\n") {
 		if !strings.HasPrefix(l, "[RUNNER ") { // diagnostics
 			lines = append(lines, l)
 		}
@@ -607,89 +643,77 @@ func lastLines(s string, n int) string {
 
 // stop unregisters the runner first. GitHub refuses that while a job is
 // running, so a job can never be killed by a race.
-func (m *Manager) stop(ctx context.Context, gh GitHub, eng Engine, target string, c engine.Container) error {
-	if err := gh.DeleteRunner(ctx, target, c.RunnerID); err != nil {
+func stop(ctx context.Context, e env, c engine.Container) error {
+	if err := e.gh.DeleteRunner(ctx, c.Target, c.RunnerID); err != nil {
 		return err
 	}
-	return eng.Remove(ctx, c.ID)
+	return e.eng.Remove(ctx, c.ID)
 }
 
-func (m *Manager) start(ctx context.Context, gh GitHub, eng Engine, spec engine.Spec, labels []string) (Runner, error) {
-	target := spec.Target
+func start(ctx context.Context, e env, spec engine.Spec, labels []string) (Runner, error) {
 	var rnd [5]byte
 	rand.Read(rnd[:])
-	name := "grd-" + hex.EncodeToString(rnd[:])
+	spec.Name = "grd-" + hex.EncodeToString(rnd[:])
 	// Not cancellable: GitHub would keep a registration whose ID is unknown here.
 	// The client has its own timeout.
-	id, jit, err := gh.CreateJITRunner(context.WithoutCancel(ctx), target, name, labels)
+	var err error
+	spec.RunnerID, spec.JITConfig, err = e.gh.CreateJITRunner(context.WithoutCancel(ctx), spec.Target, spec.Name, labels)
 	if err != nil {
 		return Runner{}, err
 	}
-	spec.Name, spec.RunnerID, spec.JITConfig = name, id, jit
-	if err := eng.Run(ctx, spec); err != nil {
+	if err := e.eng.Run(ctx, spec); err != nil {
 		// Clean up even if the check was cancelled. A failed "run" may leave
 		// a container that was created but not started.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
-		_ = eng.Remove(cctx, name)
-		_ = gh.DeleteRunner(cctx, target, id)
+		_ = e.eng.Remove(cctx, spec.Name)
+		_ = e.gh.DeleteRunner(cctx, spec.Target, spec.RunnerID)
 		return Runner{}, err
 	}
-	return Runner{Name: name, Target: target, State: Starting, Created: time.Now()}, nil
+	return Runner{Name: spec.Name, Target: spec.Target, State: Starting, Created: time.Now()}, nil
 }
 
 // prune forgets containers that no longer exist.
 func (m *Manager) prune(containers []engine.Container) {
-	alive := map[string]bool{}
+	running := map[string]bool{} // false for an exited one
 	for _, c := range containers {
-		alive[c.Name] = c.Running
+		running[c.Name] = c.Running
 	}
-	for n := range m.busySeen {
-		if !alive[n] {
-			delete(m.busySeen, n)
-		}
-	}
-	for n := range m.jobs {
-		if _, ok := alive[n]; !ok {
-			delete(m.jobs, n)
-		}
-	}
-	for n := range m.offlineSince {
-		if !alive[n] {
-			delete(m.offlineSince, n)
-		}
-	}
+	maps.DeleteFunc(m.busySeen, func(name string, _ bool) bool { return !running[name] })
+	maps.DeleteFunc(m.offlineSince, func(name string, _ time.Time) bool { return !running[name] })
+	maps.DeleteFunc(m.jobs, func(name string, _ github.Job) bool {
+		_, exists := running[name]
+		return !exists
+	})
 }
 
-// Drain stops starting runners until the next SetClient and removes all runners that have no job. Busy ones
-// finish on their own and are picked up by the next launch.
+// Drain stops starting runners until the next SetClient and removes all runners
+// that have no job. Busy ones finish on their own and are picked up by the next
+// launch.
 func (m *Manager) Drain(ctx context.Context) {
 	m.mu.Lock()
 	m.draining = true
 	if m.tickCancel != nil {
 		m.tickCancel()
 	}
-	gh := m.gh
+	e := env{gh: m.gh}
 	m.mu.Unlock()
 	m.work.Lock()
 	defer m.work.Unlock()
-	if gh == nil || m.eng == nil {
+	e.eng = m.eng
+	if e.gh == nil || e.eng == nil {
 		return
 	}
-	list, err := m.eng.List(ctx)
+	list, err := e.eng.List(ctx)
 	if err != nil {
 		return
 	}
-	byTarget := map[string][]engine.Container{}
-	for _, c := range list {
-		byTarget[c.Target] = append(byTarget[c.Target], c)
-	}
 	var wg sync.WaitGroup
-	for target, cs := range byTarget {
+	for target, cs := range groupByTarget(list) {
 		wg.Go(func() {
 			// If there is no access to the target, DeleteRunner would report a
 			// busy runner as missing.
-			remote, err := gh.Runners(ctx, target)
+			remote, err := e.gh.Runners(ctx, target)
 			if err != nil {
 				return
 			}
@@ -701,7 +725,7 @@ func (m *Manager) Drain(ctx context.Context) {
 				if c.Running && (busy[c.RunnerID] || m.busySeen[c.Name]) {
 					continue
 				}
-				wg.Go(func() { _ = m.stop(ctx, gh, m.eng, target, c) })
+				wg.Go(func() { _ = stop(ctx, e, c) })
 			}
 		})
 	}

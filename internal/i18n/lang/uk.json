@@ -140,7 +140,7 @@
   "The environment in which jobs run": "Середовище, у якому виконуються завдання",
   "The image was not built, using the previous one: %v": "Образ не зібрано, використовується попередній: %v",
   "The image was not updated, using the local copy: %v": "Образ не оновлено, використовується локальна копія: %v",
-  "The password store is not available: %v": "Сховище паролів недоступне: %v",
+  "The password store is not available: %w": "Сховище паролів недоступне: %w",
   "The token is saved, but GitHub has not confirmed it": "Токен збережено, але GitHub його не підтвердив",
   "There are no releases yet": "Релізів поки немає",
   "This is the latest version": "Встановлено останню версію",

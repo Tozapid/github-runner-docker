@@ -2,7 +2,7 @@ package manager
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"strings"
 	"sync"
 
@@ -27,12 +27,7 @@ type repoScan struct {
 }
 
 func (s repoScan) active() bool {
-	for _, r := range s.runs {
-		if r.Active() {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(s.runs, github.Run.Active)
 }
 
 // scanRepos reads the repositories that are not in fresh yet.
@@ -95,9 +90,15 @@ type ownRepos struct {
 	next  int
 }
 
-// list updates the repositories, without those that have their own settings.
-func (o *ownRepos) list(ctx context.Context, gh GitHub, cfg config.Config) error {
-	all, err := gh.UserRepos(ctx)
+// listOwn updates the repositories of config.AllRepos, without those that have
+// their own settings.
+func (m *Manager) listOwn(ctx context.Context, e env) error {
+	o, cfg := &m.own, e.cfg
+	if !slices.ContainsFunc(cfg.Targets, func(t config.Target) bool { return t.Name == config.AllRepos }) {
+		*o = ownRepos{}
+		return nil
+	}
+	all, err := e.gh.UserRepos(ctx)
 	if err != nil {
 		return err
 	}
@@ -140,19 +141,17 @@ func (o *ownRepos) pick(byTarget map[string][]engine.Container) []string {
 	return out
 }
 
-// reconcileOwn serves all own repositories with one common limit.
-func (m *Manager) reconcileOwn(ctx context.Context, cfg config.Config, gh GitHub, eng Engine, all config.Target, enabled bool,
-	fresh map[string]repoScan, byTarget map[string][]engine.Container, st *Target) ([]Runner, error) {
-
+// serveOwn serves all own repositories with one common limit.
+func (m *Manager) serveOwn(ctx context.Context, e env, all config.Target, st *Target) ([]Runner, error) {
 	st.Repos = len(m.own.repos)
-	picked := m.own.pick(byTarget)
-	scanRepos(ctx, gh, picked, fresh)
+	picked := m.own.pick(e.byTarget)
+	scanRepos(ctx, e.gh, picked, e.fresh)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 
 	running := func(repo string) (n int) {
-		for _, c := range byTarget[repo] {
+		for _, c := range e.byTarget[repo] {
 			if c.Running {
 				n++
 			}
@@ -171,9 +170,8 @@ func (m *Manager) reconcileOwn(ctx context.Context, cfg config.Config, gh GitHub
 		labels   = runnerLabels(all.Labels)
 	)
 	for _, repo := range picked {
-		s := fresh[strings.ToLower(repo)]
-		var ge *github.Error
-		if errors.As(s.err, &ge) && !ge.RetryAt.IsZero() {
+		s := e.fresh[strings.ToLower(repo)]
+		if !github.RetryAt(s.err).IsZero() {
 			return runners, s.err
 		}
 		// One inaccessible repository must not stop the others.
@@ -182,16 +180,14 @@ func (m *Manager) reconcileOwn(ctx context.Context, cfg config.Config, gh GitHub
 			continue
 		}
 		m.own.scans[strings.ToLower(repo)] = s
-		queued := countQueued(s.jobs, labels)
 		waiting = append(waiting, s.jobs...)
-		if eng == nil || (queued == 0 && len(byTarget[repo]) == 0) {
-			st.Queued += queued
+		if countQueued(s.jobs, labels) == 0 && len(e.byTarget[repo]) == 0 {
 			continue
 		}
 		own := running(repo)
 		t := config.Target{Name: repo, Cold: max(0, all.Cold-(used-own)), Labels: all.Labels, Image: all.Image}
 		sub := Target{}
-		rs, err := m.reconcile(ctx, cfg, gh, eng, t, enabled, s.jobs, byTarget[repo], &sub)
+		rs, err := m.reconcile(ctx, e, t, s.jobs, &sub)
 		runners = append(runners, rs...)
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -204,7 +200,7 @@ func (m *Manager) reconcileOwn(ctx context.Context, cfg config.Config, gh GitHub
 		used += now - own
 		st.Idle += sub.Idle
 		st.Busy += sub.Busy
-		st.Queued += queued
+		st.Queued += sub.Queued
 		if sub.BackoffUntil.After(st.BackoffUntil) {
 			st.BackoffUntil = sub.BackoffUntil
 		}

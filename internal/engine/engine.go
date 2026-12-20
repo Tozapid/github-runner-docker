@@ -28,6 +28,12 @@ const (
 	labelCache   = labelManaged + ".cache"
 )
 
+// Auto means the first engine of Names that responds.
+const Auto = "auto"
+
+// Names are the supported engines.
+var Names = []string{"docker", "podman", "nerdctl"}
+
 // Spec describes a runner container.
 type Spec struct {
 	Name         string
@@ -89,12 +95,11 @@ func FindTool(name string) (string, error) {
 	return "", i18n.Errorf("%s not found", name)
 }
 
-// Detect returns the requested engine, or the first one that responds if name
-// is "auto".
+// Detect returns the requested engine. name may be Auto.
 func Detect(ctx context.Context, name string) (*CLI, error) {
 	names := []string{name}
-	if name == "auto" || name == "" {
-		names = []string{"docker", "podman", "nerdctl"}
+	if name == Auto || name == "" {
+		names = Names
 	}
 	var errs []error
 	for _, n := range names {
@@ -119,7 +124,11 @@ func Command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func (c *CLI) run(ctx context.Context, timeout time.Duration, env []string, args ...string) (string, error) {
+func (c *CLI) run(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
+	return c.runEnv(ctx, timeout, nil, args...)
+}
+
+func (c *CLI) runEnv(ctx context.Context, timeout time.Duration, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := Command(ctx, c.path, args...)
@@ -140,17 +149,17 @@ func (c *CLI) run(ctx context.Context, timeout time.Duration, env []string, args
 }
 
 func (c *CLI) Ping(ctx context.Context) error {
-	_, err := c.run(ctx, 15*time.Second, nil, "ps", "-q")
+	_, err := c.run(ctx, 15*time.Second, "ps", "-q")
 	return err
 }
 
 func (c *CLI) Pull(ctx context.Context, image string) error {
-	_, err := c.run(ctx, 30*time.Minute, nil, "pull", "-q", image)
+	_, err := c.run(ctx, 30*time.Minute, "pull", "-q", image)
 	return err
 }
 
 func (c *CLI) HasImage(ctx context.Context, image string) bool {
-	_, err := c.run(ctx, 15*time.Second, nil, "image", "inspect", image)
+	_, err := c.imageID(ctx, image)
 	return err == nil
 }
 
@@ -194,12 +203,12 @@ func (c *CLI) Run(ctx context.Context, s Spec) error {
 			return err
 		}
 	}
-	_, err := c.run(ctx, 2*time.Minute, []string{jitEnv + "=" + s.JITConfig}, runArgs(s, time.Now())...)
+	_, err := c.runEnv(ctx, 2*time.Minute, []string{jitEnv + "=" + s.JITConfig}, runArgs(s, time.Now())...)
 	return err
 }
 
 func (c *CLI) List(ctx context.Context) ([]Container, error) {
-	out, err := c.run(ctx, 30*time.Second, nil, "ps", "-aq", "--filter", "label="+labelManaged+"=1")
+	out, err := c.run(ctx, 30*time.Second, "ps", "-aq", "--filter", "label="+labelManaged+"=1")
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +218,7 @@ func (c *CLI) List(ctx context.Context) ([]Container, error) {
 	}
 	// A container may vanish between the two calls. The CLI then fails but
 	// still prints the others.
-	out, err = c.run(ctx, 30*time.Second, nil, append([]string{"inspect"}, ids...)...)
+	out, err = c.run(ctx, 30*time.Second, append([]string{"inspect"}, ids...)...)
 	list, perr := parseInspect([]byte(out))
 	if perr != nil {
 		return nil, errors.Join(err, perr)
@@ -259,6 +268,6 @@ func (c *CLI) Logs(ctx context.Context, id string, lines int) (string, error) {
 
 func (c *CLI) Remove(ctx context.Context, id string) error {
 	// -v also removes anonymous volumes, otherwise they pile up.
-	_, err := c.run(ctx, time.Minute, nil, "rm", "-f", "-v", id)
+	_, err := c.run(ctx, time.Minute, "rm", "-f", "-v", id)
 	return err
 }

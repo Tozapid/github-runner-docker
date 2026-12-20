@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -48,6 +49,25 @@ func (e *Error) Error() string {
 func IsStatus(err error, status int) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Status == status
+}
+
+// RetryAt is the end of the rate limit that caused err, or zero.
+func RetryAt(err error) time.Time {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.RetryAt
+	}
+	return time.Time{}
+}
+
+// Failed reports whether a run or a job ended with this conclusion by itself,
+// and not because someone cancelled it.
+func Failed(conclusion string) bool {
+	switch conclusion {
+	case "failure", "timed_out", "startup_failure":
+		return true
+	}
+	return false
 }
 
 type cached struct {
@@ -176,11 +196,7 @@ func (c *Client) remember(u string, e cached) {
 	now := time.Now()
 	e.used = now
 	c.cache[u] = e
-	for k, v := range c.cache {
-		if now.Sub(v.used) > time.Hour {
-			delete(c.cache, k)
-		}
-	}
+	maps.DeleteFunc(c.cache, func(_ string, v cached) bool { return now.Sub(v.used) > time.Hour })
 }
 
 func apiError(resp *http.Response, data []byte) error {
@@ -203,10 +219,35 @@ func apiError(resp *http.Response, data []byte) error {
 	return e
 }
 
+func (c *Client) get(ctx context.Context, path string, out any) error {
+	_, err := c.do(ctx, http.MethodGet, path, nil, out)
+	return err
+}
+
+func (c *Client) post(ctx context.Context, path string, in, out any) error {
+	_, err := c.do(ctx, http.MethodPost, path, in, out)
+	return err
+}
+
+// list reads all pages. items takes the elements out of one page.
+func list[Page, T any](ctx context.Context, c *Client, path string, items func(Page) []T) ([]T, error) {
+	var all []T
+	for path != "" {
+		var page Page
+		next, err := c.do(ctx, http.MethodGet, path, nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items(page)...)
+		path = next
+	}
+	return all, nil
+}
+
 // User returns the login that owns the token.
 func (c *Client) User(ctx context.Context) (string, error) {
 	var u struct{ Login string }
-	_, err := c.do(ctx, http.MethodGet, "/user", nil, &u)
+	err := c.get(ctx, "/user", &u)
 	return u.Login, err
 }
 
@@ -226,17 +267,8 @@ type Runner struct {
 }
 
 func (c *Client) Runners(ctx context.Context, target string) ([]Runner, error) {
-	var all []Runner
-	for p := scope(target) + "/actions/runners?per_page=100"; p != ""; {
-		var page struct{ Runners []Runner }
-		next, err := c.do(ctx, http.MethodGet, p, nil, &page)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, page.Runners...)
-		p = next
-	}
-	return all, nil
+	return list(ctx, c, scope(target)+"/actions/runners?per_page=100",
+		func(p struct{ Runners []Runner }) []Runner { return p.Runners })
 }
 
 // CreateJITRunner registers a single-use runner and returns its configuration.
@@ -246,7 +278,7 @@ func (c *Client) CreateJITRunner(ctx context.Context, target, name string, label
 		Runner Runner `json:"runner"`
 		Config string `json:"encoded_jit_config"`
 	}
-	_, err = c.do(ctx, http.MethodPost, scope(target)+"/actions/runners/generate-jitconfig", in, &out)
+	err = c.post(ctx, scope(target)+"/actions/runners/generate-jitconfig", in, &out)
 	return out.Runner.ID, out.Config, err
 }
 
@@ -262,12 +294,8 @@ func (c *Client) DeleteRunner(ctx context.Context, target string, id int64) erro
 
 // OrgRepos returns up to limit most recently pushed repositories.
 func (c *Client) OrgRepos(ctx context.Context, org string, limit int) ([]string, error) {
-	var repos []struct {
-		FullName string `json:"full_name"`
-		Archived bool   `json:"archived"`
-	}
-	p := fmt.Sprintf("/orgs/%s/repos?sort=pushed&direction=desc&per_page=%d", url.PathEscape(org), limit)
-	if _, err := c.do(ctx, http.MethodGet, p, nil, &repos); err != nil {
+	var repos []Repo
+	if err := c.get(ctx, fmt.Sprintf("/orgs/%s/repos?sort=pushed&direction=desc&per_page=%d", url.PathEscape(org), limit), &repos); err != nil {
 		return nil, err
 	}
 	var names []string
@@ -288,17 +316,8 @@ type Repo struct {
 
 // UserRepos returns repositories owned by the user, recently pushed first.
 func (c *Client) UserRepos(ctx context.Context) ([]Repo, error) {
-	var all []Repo
-	for p := "/user/repos?affiliation=owner&sort=pushed&direction=desc&per_page=100"; p != ""; {
-		var page []Repo
-		next, err := c.do(ctx, http.MethodGet, p, nil, &page)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, page...)
-		p = next
-	}
-	return all, nil
+	return list(ctx, c, "/user/repos?affiliation=owner&sort=pushed&direction=desc&per_page=100",
+		func(p []Repo) []Repo { return p })
 }
 
 type Run struct {
@@ -306,15 +325,11 @@ type Run struct {
 	Name       string    `json:"name"`
 	Title      string    `json:"display_title"`
 	Number     int       `json:"run_number"`
-	Attempt    int       `json:"run_attempt"`
 	Branch     string    `json:"head_branch"`
-	Event      string    `json:"event"`
 	Status     string    `json:"status"`
 	Conclusion string    `json:"conclusion"`
 	URL        string    `json:"html_url"`
 	Created    time.Time `json:"created_at"`
-	Started    time.Time `json:"run_started_at"`
-	Updated    time.Time `json:"updated_at"`
 	Repo       string    `json:"-"`
 }
 
@@ -329,7 +344,7 @@ func (c *Client) Runs(ctx context.Context, repo, status string) ([]Run, error) {
 	var out struct {
 		Runs []Run `json:"workflow_runs"`
 	}
-	if _, err := c.do(ctx, http.MethodGet, p, nil, &out); err != nil {
+	if err := c.get(ctx, p, &out); err != nil {
 		return nil, err
 	}
 	for i := range out.Runs {
@@ -352,24 +367,15 @@ type Job struct {
 }
 
 func (c *Client) Jobs(ctx context.Context, repo string, run int64) ([]Job, error) {
-	var all []Job
-	for p := fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?per_page=100", repo, run); p != ""; {
-		var page struct{ Jobs []Job }
-		next, err := c.do(ctx, http.MethodGet, p, nil, &page)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, page.Jobs...)
-		p = next
-	}
-	return all, nil
+	return list(ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?per_page=100", repo, run),
+		func(p struct{ Jobs []Job }) []Job { return p.Jobs })
 }
 
 // Log returns the log of a finished job. GitHub redirects to its file storage;
 // the HTTP client does not send the token to another host.
 func (c *Client) Log(ctx context.Context, repo string, job int64) (string, error) {
 	var text string
-	_, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", repo, job), nil, &text)
+	err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", repo, job), &text)
 	return text, err
 }
 
@@ -379,11 +385,9 @@ func (c *Client) Rerun(ctx context.Context, repo string, run int64, failedOnly b
 	if failedOnly {
 		action = "rerun-failed-jobs"
 	}
-	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/actions/runs/%d/%s", repo, run, action), nil, nil)
-	return err
+	return c.post(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/%s", repo, run, action), nil, nil)
 }
 
 func (c *Client) Cancel(ctx context.Context, repo string, run int64) error {
-	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/actions/runs/%d/cancel", repo, run), nil, nil)
-	return err
+	return c.post(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/cancel", repo, run), nil, nil)
 }

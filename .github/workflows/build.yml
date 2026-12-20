@@ -36,13 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: Install Linux libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc pkg-config libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+      - uses: ./.github/actions/setup
       - name: Go
         uses: golangci/golangci-lint-action@v10.0.0
         with:
@@ -62,13 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: Install Linux libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc pkg-config libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+      - uses: ./.github/actions/setup
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   build:
@@ -92,15 +80,7 @@ jobs:
       CGO_ENABLED: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Install Linux libraries
-        if: matrix.target == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc pkg-config libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+      - uses: ./.github/actions/setup
 
       - name: Check
         run: |
@@ -119,12 +99,11 @@ jobs:
           CLIENT_ID: ${{ vars.OAUTH_CLIENT_ID }}
         run: |
           go install fyne.io/tools/cmd/fyne@v1.7.5
-          version="$VERSION"
           # The package version must be numeric: v1.2.3-rc.1 becomes 1.2.3.
           number="0.0.0"
-          if [[ "$version" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then number="${BASH_REMATCH[1]}"; fi
+          if [[ "$VERSION" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then number="${BASH_REMATCH[1]}"; fi
 
-          jq -n --arg v "$version" --arg c "$CLIENT_ID" '{version: $v, client_id: $c}' > build.json
+          jq -n --arg v "$VERSION" --arg c "$CLIENT_ID" '{version: $v, client_id: $c}' > build.json
           "$(go env GOPATH)/bin/fyne" package --target "$TARGET" --release \
             --app-version "$number" --app-build "$GITHUB_RUN_NUMBER"
 
@@ -132,7 +111,7 @@ jobs:
         id: sign
         if: matrix.target == 'darwin'
         env:
-          # Optional secrets, see README.md. Without them the signature is ad hoc.
+          # Optional secrets. Without them the signature is ad hoc.
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -146,14 +125,13 @@ jobs:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          version="$VERSION"
           mkdir -p dist
-          out="dist/github-runner-docker-$version-$NAME"
+          out="dist/github-runner-docker-$VERSION-$NAME"
           case "$TARGET" in
             darwin)
               app="GitHub Runner Docker.app"
               codesign --verify --deep --strict "$app"
-              test "$("$app/Contents/MacOS/github-runner-docker" --version)" = "$version"
+              test "$("$app/Contents/MacOS/github-runner-docker" --version)" = "$VERSION"
               ditto -c -k --keepParent "$app" "$out.zip"
               ;;
             windows) 7z a "$out.zip" ./*.exe ;;
@@ -171,6 +149,8 @@ jobs:
     if: github.event_name == 'push' && needs.version.outputs.release != ''
     needs: [version, lint, build]
     runs-on: ubuntu-24.04
+    # Two merges in a row may bring the same version.
+    concurrency: release-${{ needs.version.outputs.release }}
     permissions:
       contents: write
     env:
@@ -189,10 +169,14 @@ jobs:
         # Through the API, not `git push`: GitHub refuses a pushed ref from
         # GITHUB_TOKEN when the commit changes .github/workflows.
         run: |
-          git rev-parse -q --verify "refs/tags/$VERSION" ||
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --silent ||
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$GITHUB_SHA"
       - name: Publish
         run: |
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            echo "::notice::$VERSION is released already"
+            exit 0
+          fi
           ./.github/scripts/changelog-version.sh "$RUNNER_TEMP/release-notes.md"
           cd dist
           sha256sum -- * > SHA256SUMS
@@ -208,7 +192,9 @@ jobs:
             echo "::notice::$latest is newer, the cask is left as it is"
             exit 0
           fi
-          sha="$(sha256sum "dist/github-runner-docker-$VERSION-macos-universal.zip" | cut -d' ' -f1)"
+          # Of the published archive: this run may have built another one.
+          gh release download "$VERSION" --pattern '*-macos-universal.zip' --output app.zip
+          sha="$(sha256sum app.zip | cut -d' ' -f1)"
           packaging/cask.sh "${VERSION#v}" "$sha" "$NOTARIZED" > cask.rb
           git fetch origin main
           git switch --force-create main origin/main

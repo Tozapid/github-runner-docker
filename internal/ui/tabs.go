@@ -9,7 +9,6 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -19,21 +18,10 @@ import (
 	"github.com/tozapid/github-runner-docker/internal/manager"
 )
 
-func ellipsis() *widget.Label {
-	l := widget.NewLabel("")
-	l.Truncation = fyne.TextTruncateEllipsis
-	return l
-}
-
-func bold(s string) *widget.Label {
-	return widget.NewLabelWithStyle(s, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-}
-
-// row is an icon with two lines of text, used by all lists.
+// newRow is an icon with two lines of text, used by all lists.
 func newRow() fyne.CanvasObject {
-	title, text := ellipsis(), ellipsis()
-	text.SizeName = theme.SizeNameCaptionText
-	text.Importance = widget.LowImportance
+	title, text := ellipsis(), caption("")
+	text.Truncation = fyne.TextTruncateEllipsis
 	return container.NewBorder(nil, nil, container.NewCenter(sized(20, widget.NewIcon(statusInfo))), nil,
 		container.New(tight{}, title, text))
 }
@@ -50,36 +38,19 @@ func setIcon(o fyne.CanvasObject, icon fyne.Resource) {
 	o.(*fyne.Container).Objects[0].(*fyne.Container).Objects[0].(*widget.Icon).SetResource(icon)
 }
 
-func statusIcon(status, conclusion string) fyne.Resource {
-	if status != "completed" {
-		if status == "in_progress" {
-			return statusRun
-		}
-		return statusWait
+// statusLook returns the icon of a run or a job, and a mark for the tray menu.
+func statusLook(status, conclusion string) (icon fyne.Resource, mark string) {
+	switch {
+	case status == "in_progress":
+		return statusRun, "▶"
+	case status != "completed":
+		return statusWait, "…"
+	case conclusion == "success":
+		return statusOK, "✓"
+	case github.Failed(conclusion):
+		return statusFail, "✗"
 	}
-	switch conclusion {
-	case "success":
-		return statusOK
-	case "failure", "timed_out", "startup_failure":
-		return statusFail
-	}
-	return statusOther
-}
-
-func runMark(status, conclusion string) string {
-	if status != "completed" {
-		if status == "in_progress" {
-			return "▶"
-		}
-		return "…"
-	}
-	switch conclusion {
-	case "success":
-		return "✓"
-	case "failure", "timed_out", "startup_failure":
-		return "✗"
-	}
-	return "–"
+	return statusOther, "–"
 }
 
 func ago(t time.Time) string {
@@ -126,16 +97,12 @@ type runnersTab struct {
 
 func newRunnersTab() *runnersTab {
 	t := &runnersTab{}
-	t.targets = widget.NewList(func() int { return len(t.snap.Targets) }, newRow,
-		func(i widget.ListItemID, o fyne.CanvasObject) {
-			if i >= len(t.snap.Targets) {
-				return
-			}
-			x := t.snap.Targets[i]
+	t.targets = newList(func() []manager.Target { return t.snap.Targets }, newRow,
+		func(x manager.Target, o fyne.CanvasObject) {
 			res := statusOK
 			text := i18n.F("Ready: %d · Busy: %d · Queued: %d · Warm: %d, cold: up to %d",
 				x.Idle, x.Busy, x.Queued, x.Warm, x.Cold)
-			if now := time.Now(); x.BackoffUntil.After(now) {
+			if x.BackoffUntil.After(time.Now()) {
 				text += i18n.F(" · retry after a failure at %s", x.BackoffUntil.Format("15:04:05"))
 				res = statusWarn
 			}
@@ -149,14 +116,10 @@ func newRunnersTab() *runnersTab {
 			}
 			setRow(o, res, targetTitle(x), text)
 		})
-	t.list = widget.NewList(func() int { return len(t.snap.Runners) }, newRow,
-		func(i widget.ListItemID, o fyne.CanvasObject) {
-			if i >= len(t.snap.Runners) {
-				return
-			}
-			r := t.snap.Runners[i]
+	t.list = newList(func() []manager.Runner { return t.snap.Runners }, newRow,
+		func(r manager.Runner, o fyne.CanvasObject) {
 			var icon fyne.Resource
-			text := ""
+			var text string
 			switch r.State {
 			case manager.Busy:
 				icon, text = statusRun, i18n.T("running a job")
@@ -170,13 +133,12 @@ func newRunnersTab() *runnersTab {
 			}
 			setRow(o, icon, r.Name, i18n.F("%s · %s · created %s", r.Target, text, ago(r.Created)))
 		})
-	t.targets.HideSeparators, t.list.HideSeparators = true, true
 	t.idle, t.busy = newTile(statusOK, i18n.T("Ready")), newTile(statusRun, i18n.T("Busy"))
 	t.queued = newTile(statusWait, i18n.T("Queued jobs"))
 	lists := container.NewGridWithRows(2,
 		container.NewBorder(bold(i18n.T("Repositories and organizations")), nil, nil, nil, card(t.targets)),
 		container.NewBorder(bold(i18n.T("Containers")), nil, nil, nil, card(t.list)))
-	t.root = container.NewBorder(container.New(layout.NewCustomPaddedLayout(0, 6, 0, 0), container.New(columns{10}, t.idle.root, t.busy.root, t.queued.root)), nil, nil, nil, lists)
+	t.root = container.NewBorder(padded(0, 6, 0, 0, container.New(columns{10}, t.idle.root, t.busy.root, t.queued.root)), nil, nil, nil, lists)
 	return t
 }
 
@@ -205,14 +167,10 @@ type runsTab struct {
 
 func newRunsTab(u *UI) *runsTab {
 	t := &runsTab{u: u, title: ellipsis()}
-	t.title.SetText(i18n.T("Select a workflow run"))
-	t.list = widget.NewList(func() int { return len(t.runs) }, newRow,
-		func(i widget.ListItemID, o fyne.CanvasObject) {
-			if i >= len(t.runs) {
-				return
-			}
-			r := t.runs[i]
-			setRow(o, statusIcon(r.Status, r.Conclusion), fmt.Sprintf("%s #%d · %s", r.Name, r.Number, r.Title),
+	t.list = newList(func() []github.Run { return t.runs }, newRow,
+		func(r github.Run, o fyne.CanvasObject) {
+			icon, _ := statusLook(r.Status, r.Conclusion)
+			setRow(o, icon, fmt.Sprintf("%s #%d · %s", r.Name, r.Number, r.Title),
 				fmt.Sprintf("%s · %s · %s · %s", manager.StatusText(r.Status, r.Conclusion), r.Repo, r.Branch, ago(r.Created)))
 		})
 	t.list.OnSelected = func(i widget.ListItemID) {
@@ -223,12 +181,8 @@ func newRunsTab(u *UI) *runsTab {
 		t.jobList.Refresh()
 		t.loadJobs()
 	}
-	t.jobList = widget.NewList(func() int { return len(t.jobs) }, newRow,
-		func(i widget.ListItemID, o fyne.CanvasObject) {
-			if i >= len(t.jobs) {
-				return
-			}
-			j := t.jobs[i]
+	t.jobList = newList(func() []github.Job { return t.jobs }, newRow,
+		func(j github.Job, o fyne.CanvasObject) {
 			text := manager.StatusText(j.Status, j.Conclusion)
 			if j.Status != "queued" {
 				text += duration(j.Started, j.Completed)
@@ -236,7 +190,8 @@ func newRunsTab(u *UI) *runsTab {
 			if j.RunnerName != "" {
 				text += " · " + j.RunnerName
 			}
-			setRow(o, statusIcon(j.Status, j.Conclusion), j.Name, text)
+			icon, _ := statusLook(j.Status, j.Conclusion)
+			setRow(o, icon, j.Name, text)
 		})
 	t.jobList.OnSelected = func(i widget.ListItemID) {
 		t.jobList.Unselect(i)
@@ -256,9 +211,7 @@ func newRunsTab(u *UI) *runsTab {
 		}
 	})
 	t.again = widget.NewButton("", t.control)
-	t.again.Hide()
-	t.open.Disable()
-	t.list.HideSeparators, t.jobList.HideSeparators = true, true
+	t.clear()
 	t.title.TextStyle.Bold = true
 	split := container.NewHSplit(card(t.list),
 		card(container.NewBorder(container.NewBorder(nil, nil, nil, container.NewHBox(t.again, t.open), t.title), nil, nil, nil, t.jobList)))
@@ -278,7 +231,7 @@ func (t *runsTab) current() *github.Run {
 
 func (t *runsTab) set(runs []github.Run) {
 	was := t.current()
-	wasActive := was != nil && was.Active()
+	wasActive := was != nil && was.Active() // the jobs have to be read once more
 	t.runs = runs
 	t.list.Refresh()
 	if t.selected == 0 {
@@ -294,12 +247,16 @@ func (t *runsTab) set(runs []github.Run) {
 			return
 		}
 	}
-	t.selected, t.jobs = 0, nil
 	t.list.UnselectAll()
+	t.clear()
+	t.jobList.Refresh()
+}
+
+func (t *runsTab) clear() {
+	t.selected, t.jobs = 0, nil
 	t.title.SetText(i18n.T("Select a workflow run"))
 	t.open.Disable()
 	t.again.Hide()
-	t.jobList.Refresh()
 }
 
 func (t *runsTab) loadJobs() {
@@ -309,7 +266,9 @@ func (t *runsTab) loadJobs() {
 	}
 	t.title.SetText(fmt.Sprintf("%s #%d", r.Name, r.Number))
 	t.open.Enable()
-	t.setControl(r)
+	label, _, _ := controlOf(gh, *r)
+	t.again.SetText(label)
+	t.again.Show()
 	id, repo := r.ID, r.Repo
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -340,15 +299,12 @@ func newEventsTab() *eventsTab {
 	detail := widget.NewLabel(i18n.T("Select an entry to see all of it"))
 	detail.Wrapping = fyne.TextWrapWord
 	detail.Selectable = true
-	t.list = widget.NewList(func() int { return len(t.items) },
+	t.list = newList(func() []manager.Event { return t.items },
 		func() fyne.CanvasObject {
 			return container.NewBorder(nil, nil, container.NewCenter(sized(16, widget.NewIcon(statusInfo))), nil, ellipsis())
 		},
-		func(i widget.ListItemID, o fyne.CanvasObject) {
-			if i >= len(t.items) {
-				return
-			}
-			e, c := t.items[i], o.(*fyne.Container)
+		func(e manager.Event, o fyne.CanvasObject) {
+			c := o.(*fyne.Container)
 			icon := statusInfo
 			if e.Error {
 				icon = statusFail
@@ -362,7 +318,6 @@ func newEventsTab() *eventsTab {
 		}
 		t.list.Unselect(i)
 	}
-	t.list.HideSeparators = true
 	split := container.NewVSplit(card(t.list), card(container.NewVScroll(detail)))
 	split.Offset = 0.78
 	t.root = split

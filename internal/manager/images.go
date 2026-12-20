@@ -32,11 +32,29 @@ func checksum(image string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
+// localName is the name of the image in the engine.
+func localName(image string) string {
+	if config.IsDockerfile(image) {
+		return engine.BuiltImage(image)
+	}
+	return image
+}
+
 func imageOf(cfg config.Config, t config.Target) string {
 	if t.Image != "" {
 		return t.Image
 	}
 	return cfg.Image
+}
+
+// imageState must be called with m.mu held.
+func (m *Manager) imageState(image string) *imageState {
+	s := m.images[image]
+	if s == nil {
+		s = &imageState{}
+		m.images[image] = s
+	}
+	return s
 }
 
 // activity must be called with m.mu held.
@@ -62,12 +80,8 @@ func (m *Manager) refreshImages(cfg config.Config, eng Engine) {
 func (m *Manager) UpdateImages() {
 	m.mu.Lock()
 	for _, t := range m.cfg.Targets {
-		image := imageOf(m.cfg, t)
-		if s := m.images[image]; s == nil {
-			m.images[image] = &imageState{full: true}
-		} else {
-			s.updated, s.retryAt, s.full = time.Time{}, time.Time{}, true
-		}
+		s := m.imageState(imageOf(m.cfg, t))
+		s.updated, s.retryAt, s.full = time.Time{}, time.Time{}, true
 	}
 	m.mu.Unlock()
 	m.Wake()
@@ -78,11 +92,7 @@ func (m *Manager) UpdateImages() {
 func (m *Manager) updateImage(eng Engine, image string, missing bool) imageState {
 	source := checksum(image)
 	m.mu.Lock()
-	s := m.images[image]
-	if s == nil {
-		s = &imageState{}
-		m.images[image] = s
-	}
+	s := m.imageState(image)
 	now := time.Now()
 	changed := source != s.source
 	due := missing || changed || now.Sub(s.updated) >= pullEvery
@@ -99,50 +109,49 @@ func (m *Manager) updateImage(eng Engine, image string, missing bool) imageState
 	s.full, s.source = false, source
 	m.mu.Unlock()
 
-	m.update(func(*Snapshot) {})
-	go func() {
-		name, err := image, error(nil)
-		if config.IsDockerfile(image) {
-			name = engine.BuiltImage(image)
-			err = eng.Build(ctx, image, full)
-		} else {
-			err = eng.Pull(ctx, image)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		has := err == nil || eng.HasImage(ctx, name)
-		m.mu.Lock()
-		s.doing, s.err = "", nil
-		if has {
-			s.updated = time.Now()
-		} else {
-			s.err, s.retryAt = err, time.Now().Add(imageRetry)
-		}
-		m.mu.Unlock()
-		switch {
-		case has && err != nil && config.IsDockerfile(image):
-			m.event(true, true, i18n.T("The image was not built, using the previous one: %v"), err)
-		case has && err != nil:
-			// Normal for an image that was built on this computer.
-			m.event(false, false, i18n.T("The image was not updated, using the local copy: %v"), err)
-		case config.IsDockerfile(image) && err == nil:
-			m.event(false, false, i18n.T("Image %s is built"), image)
-		}
-		m.update(func(*Snapshot) {})
-		m.Wake()
-	}()
+	m.publish()
+	go m.makeImage(ctx, eng, image, full, s)
 	return res
+}
+
+// makeImage pulls or builds the image and keeps the result in s.
+func (m *Manager) makeImage(ctx context.Context, eng Engine, image string, full bool, s *imageState) {
+	own := config.IsDockerfile(image)
+	var err error
+	if own {
+		err = eng.Build(ctx, image, full)
+	} else {
+		err = eng.Pull(ctx, image)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	has := err == nil || eng.HasImage(ctx, localName(image))
+	m.mu.Lock()
+	s.doing, s.err = "", nil
+	if has {
+		s.updated = time.Now()
+	} else {
+		s.err, s.retryAt = err, time.Now().Add(imageRetry)
+	}
+	m.mu.Unlock()
+	switch {
+	case own && err == nil:
+		m.info(i18n.F("Image %s is built", image))
+	case own && has:
+		m.event(true, true, i18n.F("The image was not built, using the previous one: %v", err))
+	case has && err != nil:
+		// Normal for an image that was built on this computer.
+		m.info(i18n.F("The image was not updated, using the local copy: %v", err))
+	}
+	m.publish()
+	m.Wake()
 }
 
 // ensureImage returns the name of a local image, or an empty string while it is
 // being prepared for the first time.
 func (m *Manager) ensureImage(ctx context.Context, eng Engine, image string) (string, error) {
-	name := image
-	if config.IsDockerfile(image) {
-		name = engine.BuiltImage(image)
-	}
-	if eng.HasImage(ctx, name) {
+	if name := localName(image); eng.HasImage(ctx, name) {
 		return name, nil
 	}
 	return "", m.updateImage(eng, image, true).err

@@ -140,7 +140,7 @@
   "The environment in which jobs run": "Die Umgebung, in der Jobs laufen",
   "The image was not built, using the previous one: %v": "Das Image wurde nicht gebaut, das vorherige wird verwendet: %v",
   "The image was not updated, using the local copy: %v": "Das Image wurde nicht aktualisiert, lokale Kopie wird verwendet: %v",
-  "The password store is not available: %v": "Der Passwortspeicher ist nicht verfügbar: %v",
+  "The password store is not available: %w": "Der Passwortspeicher ist nicht verfügbar: %w",
   "The token is saved, but GitHub has not confirmed it": "Das Token ist gespeichert, aber von GitHub nicht bestätigt",
   "There are no releases yet": "Es gibt noch keine Veröffentlichungen",
   "This is the latest version": "Dies ist die neueste Version",

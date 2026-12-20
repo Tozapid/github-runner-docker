@@ -11,9 +11,9 @@ func (m *Manager) onBattery(cfg config.Config) bool {
 	if now != m.battery {
 		m.battery = now
 		if now {
-			m.event(false, false, "%s", i18n.T("On battery: no new runners are started"))
+			m.info(i18n.T("On battery: no new runners are started"))
 		} else {
-			m.event(false, false, "%s", i18n.T("Not on battery any more: runners are started again"))
+			m.info(i18n.T("Not on battery any more: runners are started again"))
 		}
 	}
 	return now

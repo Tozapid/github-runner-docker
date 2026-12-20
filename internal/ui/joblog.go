@@ -83,20 +83,19 @@ func (u *UI) showLog(repo string, j github.Job) {
 	}()
 }
 
-func isFailed(conclusion string) bool {
-	return conclusion == "failure" || conclusion == "timed_out" || conclusion == "startup_failure" || conclusion == "cancelled"
-}
-
-func (t *runsTab) setControl(r *github.Run) {
+// controlOf returns what can be done with a run: the text of the button, the
+// question to the user and the request.
+func controlOf(gh *github.Client, r github.Run) (label, question string, action func(context.Context) error) {
 	switch {
 	case r.Active():
-		t.again.SetText(i18n.T("Cancel run"))
-	case isFailed(r.Conclusion):
-		t.again.SetText(i18n.T("Re-run failed"))
-	default:
-		t.again.SetText(i18n.T("Re-run"))
+		return i18n.T("Cancel run"), i18n.F("Cancel %s #%d?", r.Name, r.Number),
+			func(ctx context.Context) error { return gh.Cancel(ctx, r.Repo, r.ID) }
+	case github.Failed(r.Conclusion) || r.Conclusion == "cancelled":
+		return i18n.T("Re-run failed"), i18n.F("Run the failed jobs of %s #%d again?", r.Name, r.Number),
+			func(ctx context.Context) error { return gh.Rerun(ctx, r.Repo, r.ID, true) }
 	}
-	t.again.Show()
+	return i18n.T("Re-run"), i18n.F("Run all jobs of %s #%d again?", r.Name, r.Number),
+		func(ctx context.Context) error { return gh.Rerun(ctx, r.Repo, r.ID, false) }
 }
 
 // control re-runs or cancels the selected run. A workflow can deploy something,
@@ -106,20 +105,8 @@ func (t *runsTab) control() {
 	if r == nil || gh == nil {
 		return
 	}
-	run, question := *r, ""
-	var action func(context.Context) error
-	switch {
-	case run.Active():
-		question = i18n.F("Cancel %s #%d?", run.Name, run.Number)
-		action = func(ctx context.Context) error { return gh.Cancel(ctx, run.Repo, run.ID) }
-	case isFailed(run.Conclusion):
-		question = i18n.F("Run the failed jobs of %s #%d again?", run.Name, run.Number)
-		action = func(ctx context.Context) error { return gh.Rerun(ctx, run.Repo, run.ID, true) }
-	default:
-		question = i18n.F("Run all jobs of %s #%d again?", run.Name, run.Number)
-		action = func(ctx context.Context) error { return gh.Rerun(ctx, run.Repo, run.ID, false) }
-	}
-	dialog.ShowConfirm(run.Repo, question, func(ok bool) {
+	_, question, action := controlOf(gh, *r)
+	dialog.ShowConfirm(r.Repo, question, func(ok bool) {
 		if !ok {
 			return
 		}
