@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release job starts the checks of its own pull request with this:
+  # GitHub starts none for a pull request made with GITHUB_TOKEN.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -185,7 +188,9 @@ jobs:
     # Two merges in a row may bring the same version.
     concurrency: release-${{ needs.version.outputs.release }}
     permissions:
+      actions: write # start the checks of the pull request
       contents: write
+      pull-requests: write
     env:
       VERSION: ${{ needs.version.outputs.release }}
       GH_TOKEN: ${{ github.token }}
@@ -228,13 +233,28 @@ jobs:
           # Of the published archives: this run may have built others.
           gh release download "$VERSION" --pattern SHA256SUMS --dir "$RUNNER_TEMP/homebrew"
           (cd "$RUNNER_TEMP/homebrew" && "$GITHUB_WORKSPACE/packaging/homebrew.sh" "${VERSION#v}" SHA256SUMS "$NOTARIZED")
+          # The rules of main require a pull request, which merges itself after
+          # its checks. The branch is made through the API, like the tag.
+          branch="homebrew-$VERSION"
           git fetch origin main
-          git switch --force-create main origin/main
+          git switch --force-create "$branch" origin/main
           cp -R "$RUNNER_TEMP"/homebrew/{Casks,Formula} .
           git add Casks/runpier.rb Formula/runpier.rb
           if git diff --cached --quiet; then exit 0; fi
+          base="$(git rev-parse HEAD)"
+          title="Update Homebrew cask and formula to $VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update Homebrew cask and formula to $VERSION"
-          # A push with this token does not start the workflow again.
-          git push origin main
+          git commit -m "$title"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch" -f sha="$base" -F force=true --silent
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$branch" -f sha="$base" --silent
+          fi
+          git push origin "$branch"
+          if [[ "$(gh pr list --head "$branch" --json number --jq length)" == 0 ]]; then
+            gh pr create --base main --head "$branch" --title "$title" \
+              --body "Made by the release of $VERSION. Merges itself when the checks pass."
+          fi
+          gh pr merge "$branch" --auto --squash
+          gh workflow run build.yml --ref "$branch"

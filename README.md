@@ -224,7 +224,7 @@ Texts in the code are English and serve as keys for `internal/i18n/lang/*.json`.
 
 The first entry of `CHANGELOG.md`, `## vX.Y.Z`, is the release that a merge to `main` makes. The text of the entry becomes the release notes. If that version is already released, the merge releases nothing. A version below the latest release fails the check.
 
-The workflow builds the archives, creates the tag and the release, and updates the Homebrew cask in `Casks` and the formula in `Formula`.
+The workflow builds the archives, creates the tag and the release, and opens a pull request that updates the Homebrew cask in `Casks` and the formula in `Formula`. The pull request merges itself when its checks pass. The repository has to allow this: **Allow auto-merge** in the general settings, and **Allow GitHub Actions to create and approve pull requests** in the settings of Actions.
 
 Set the repository variable `OAUTH_CLIENT_ID` to let users sign in with GitHub without entering a Client ID.
 
