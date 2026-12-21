@@ -18,16 +18,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 const (
-	labelManaged = "com.tozapid.github-runner-docker"
+	labelManaged = "com.tozapid.runpier"
 	labelTarget  = labelManaged + ".target"
 	labelID      = labelManaged + ".runner-id"
 	labelCreated = labelManaged + ".created"
 	labelSlot    = labelManaged + ".cache-slot"
 	labelCache   = labelManaged + ".cache"
+	// labelJob is on the containers that GitLab Runner makes for a job, and has
+	// the name of the container of the runner.
+	labelJob = labelManaged + ".job"
 )
 
 // Auto means the first engine of Names that responds.
@@ -41,8 +44,9 @@ type Spec struct {
 	Name         string
 	Target       string
 	RunnerID     int64
-	JITConfig    string
-	Image        string
+	Secret       string // credential of the runner
+	GitLab       string // address of GitLab, empty for a GitHub runner
+	Image        string // for GitLab, of jobs that do not name one
 	CPUs         string
 	Memory       string
 	DockerSocket bool
@@ -172,18 +176,26 @@ func (c *CLI) HasImage(ctx context.Context, image string) bool {
 	return err == nil
 }
 
-// The JIT config is a credential of the runner. It gets into the container
+// GitLabImage is the container image of GitLab Runner. Jobs do not run in it.
+const GitLabImage = "gitlab/gitlab-runner:alpine"
+
+// The runner has a credential: the JIT config or a token. It gets into the container
 // through a named pipe, so that neither "inspect" nor the files of the container
 // have it.
 const (
-	jitPipe = "/tmp/.runner-jit"
-	// startScript waits for the config for a minute, in case the application
+	pipe = "/tmp/.runner-pipe"
+	// startScript waits for the secret for a minute, in case the application
 	// was closed in between.
-	startScript = `umask 077; mkfifo ` + jitPipe + ` || exit 1
-IFS= read -r -t 60 ACTIONS_RUNNER_INPUT_JITCONFIG <> ` + jitPipe + ` || exit 1
-rm -f ` + jitPipe + `; export ACTIONS_RUNNER_INPUT_JITCONFIG; exec /home/runner/run.sh`
-	sendScript = `until [ -p ` + jitPipe + ` ]; do sleep 0.1; done; cat > ` + jitPipe
+	startScript = `umask 077; mkfifo ` + pipe + ` || exit 1
+IFS= read -r -t 60 secret <> ` + pipe + ` || exit 1
+rm -f ` + pipe + `; umask 022; export "$0=$secret"; unset secret; exec "$@"`
+	sendScript = `until [ -p ` + pipe + ` ]; do sleep 0.1; done; cat > ` + pipe
 )
+
+// command starts the program with the secret in the variable.
+func command(variable string, program ...string) []string {
+	return append([]string{"/bin/bash", "-c", startScript, variable}, program...)
+}
 
 func runArgs(s Spec, now time.Time) []string {
 	a := []string{
@@ -193,6 +205,9 @@ func runArgs(s Spec, now time.Time) []string {
 		"--label", labelID + "=" + strconv.FormatInt(s.RunnerID, 10),
 		"--label", labelCreated + "=" + strconv.FormatInt(now.Unix(), 10),
 	}
+	if s.GitLab != "" {
+		return append(a, gitlabArgs(s)...)
+	}
 	if s.CPUs != "" {
 		a = append(a, "--cpus", s.CPUs)
 	}
@@ -200,7 +215,7 @@ func runArgs(s Spec, now time.Time) []string {
 		a = append(a, "--memory", s.Memory)
 	}
 	if s.DockerSocket {
-		a = append(a, "-v", "/var/run/docker.sock:/var/run/docker.sock", "--group-add", socketGroup())
+		a = append(a, "-v", socketMount, "--group-add", socketGroup())
 	}
 	if s.CacheSlot > 0 {
 		a = append(a, "--label", labelSlot+"="+strconv.Itoa(s.CacheSlot), "-v", cacheVolume(s.Target, s.CacheSlot)+":"+cacheDir)
@@ -208,12 +223,15 @@ func runArgs(s Spec, now time.Time) []string {
 			a = append(a, "-e", e)
 		}
 	}
-	return append(a, s.Image, "/bin/bash", "-c", startScript)
+	return append(append(a, s.Image), command("ACTIONS_RUNNER_INPUT_JITCONFIG", "/home/runner/run.sh")...)
 }
 
 func (c *CLI) Run(ctx context.Context, s Spec) error {
 	if s.DockerSocket && c.Name != "docker" {
 		return errors.New(i18n.T("Docker access for jobs is supported only with the docker engine"))
+	}
+	if s.GitLab != "" && c.Name != "docker" {
+		return errors.New(i18n.T("GitLab runners are supported only with the docker engine"))
 	}
 	if s.CacheSlot > 0 {
 		if err := c.prepareCache(ctx, s); err != nil {
@@ -227,7 +245,7 @@ func (c *CLI) Run(ctx context.Context, s Spec) error {
 	if _, err := c.run(ctx, 2*time.Minute, args...); err != nil {
 		return err
 	}
-	_, err := c.runInput(ctx, time.Minute, strings.NewReader(s.JITConfig+"\n"), "exec", "-i", s.Name, "/bin/bash", "-c", sendScript)
+	_, err := c.runInput(ctx, time.Minute, strings.NewReader(s.Secret+"\n"), "exec", "-i", s.Name, "/bin/bash", "-c", sendScript)
 	return err
 }
 
@@ -290,8 +308,11 @@ func (c *CLI) Logs(ctx context.Context, id string, lines int) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-func (c *CLI) Remove(ctx context.Context, id string) error {
+// Remove stops a runner and everything that it has started.
+func (c *CLI) Remove(ctx context.Context, name string) error {
 	// -v also removes anonymous volumes, otherwise they pile up.
-	_, err := c.run(ctx, time.Minute, "rm", "-f", "-v", id)
-	return err
+	if _, err := c.run(ctx, time.Minute, "rm", "-f", "-v", name); err != nil {
+		return err
+	}
+	return c.removeJob(ctx, name)
 }

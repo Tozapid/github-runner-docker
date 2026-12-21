@@ -10,9 +10,9 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/stats"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/stats"
 )
 
 type statsTab struct {

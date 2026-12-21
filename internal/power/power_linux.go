@@ -7,7 +7,7 @@ import (
 )
 
 func inhibit() (func(), error) {
-	return hold("systemd-inhibit", "--what=idle:sleep", "--who=GitHub Runner Docker", "--why=Jobs are running", "cat")
+	return hold("systemd-inhibit", "--what=idle:sleep", "--who=Runpier", "--why=Jobs are running", "cat")
 }
 
 // OnBattery is false if it is unknown.

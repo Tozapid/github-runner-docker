@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/manager"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/manager"
 )
 
 // Order of pages.
@@ -53,20 +53,33 @@ func LookOf(status, conclusion string) Look {
 		return Wait
 	case conclusion == "success":
 		return OK
-	case github.Failed(conclusion):
+	case forge.Failed(conclusion):
 		return Fail
 	}
 	return Other
 }
 
-// AllReposTitle is the name of config.AllRepos for the user.
-func AllReposTitle() string { return i18n.T("All my repositories") }
+// AllTitle is the name of config.AllRepos or config.WholeGitLab for the user.
+func AllTitle(h Host) string {
+	if h == GitLab {
+		return i18n.T("Whole GitLab")
+	}
+	return i18n.T("All my repositories")
+}
+
+// TargetTitle is the name of a target for the user.
+func TargetTitle(name string) string {
+	if config.IsAll(name) {
+		return AllTitle(HostOf(name))
+	}
+	return name
+}
 
 // Target describes a repository or an organization.
 func Target(t manager.Target) (look Look, title, text string) {
-	title = t.Name
+	title = TargetTitle(t.Name)
 	if t.Name == config.AllRepos {
-		title = fmt.Sprintf("%s (%d)", AllReposTitle(), t.Repos)
+		title = fmt.Sprintf("%s (%d)", title, t.Repos)
 	}
 	if t.Err != "" {
 		return Fail, title, t.Err
@@ -79,7 +92,11 @@ func Target(t manager.Target) (look Look, title, text string) {
 	}
 	if len(t.Missing) > 0 {
 		look = Warn
-		text = i18n.F("Queued jobs need labels: %s", strings.Join(t.Missing, ", ")) + " · " + text
+		need := i18n.F("Queued jobs need labels: %s", strings.Join(t.Missing, ", "))
+		if HostOf(t.Name) == GitLab {
+			need = i18n.F("Queued jobs need tags: %s", strings.Join(t.Missing, ", "))
+		}
+		text = need + " · " + text
 	}
 	return look, title, text
 }
@@ -101,13 +118,13 @@ func Runner(r manager.Runner) (look Look, text string) {
 }
 
 // WorkflowRun describes a workflow run.
-func WorkflowRun(r github.Run) (look Look, title, text string) {
+func WorkflowRun(r forge.Run) (look Look, title, text string) {
 	return LookOf(r.Status, r.Conclusion), fmt.Sprintf("%s #%d · %s", r.Name, r.Number, r.Title),
 		fmt.Sprintf("%s · %s · %s · %s", manager.StatusText(r.Status, r.Conclusion), r.Repo, r.Branch, ago(r.Created))
 }
 
 // Job describes a job.
-func Job(j github.Job) (look Look, text string) {
+func Job(j forge.Job) (look Look, text string) {
 	text = manager.StatusText(j.Status, j.Conclusion)
 	if j.Status != "queued" && !j.Started.IsZero() {
 		end := j.Completed
@@ -122,8 +139,8 @@ func Job(j github.Job) (look Look, text string) {
 	return LookOf(j.Status, j.Conclusion), text
 }
 
-// HasLog reports whether GitHub has the log, which is only after the end.
-func HasLog(j github.Job) bool { return j.Status == "completed" && j.Conclusion != "skipped" }
+// HasLog reports whether the service has the log, which is only after the end.
+func HasLog(j forge.Job) bool { return j.Status == "completed" && j.Conclusion != "skipped" }
 
 func ago(t time.Time) string {
 	if t.IsZero() {
@@ -186,31 +203,41 @@ func StatusLine(s manager.Snapshot) string {
 // Control returns what can be done with a run: the name of the action, the
 // question to the user and the request. A workflow can deploy something, so the
 // question must always be asked.
-func Control(gh *github.Client, r github.Run) (label, question string, action func(context.Context) error) {
+func Control(gh forge.Mux, r forge.Run) (label, question string, action func(context.Context) error) {
 	switch {
 	case r.Active():
 		return i18n.T("Cancel run"), i18n.F("Cancel %s #%d?", r.Name, r.Number),
 			func(ctx context.Context) error { return gh.Cancel(ctx, r.Repo, r.ID) }
-	case github.Failed(r.Conclusion) || r.Conclusion == "cancelled":
+	case forge.Failed(r.Conclusion) || r.Conclusion == "cancelled":
 		return i18n.T("Re-run failed"), i18n.F("Run the failed jobs of %s #%d again?", r.Name, r.Number),
 			func(ctx context.Context) error { return gh.Rerun(ctx, r.Repo, r.ID, true) }
+	}
+	if forge.IsGitLab(r.Repo) {
+		return i18n.T("Run again"), i18n.F("Start a new pipeline for “%s”?", r.Branch),
+			func(ctx context.Context) error { return gh.Rerun(ctx, r.Repo, r.ID, false) }
 	}
 	return i18n.T("Re-run"), i18n.F("Run all jobs of %s #%d again?", r.Name, r.Number),
 		func(ctx context.Context) error { return gh.Rerun(ctx, r.Repo, r.ID, false) }
 }
 
-// shownLines is enough to find the reason; the whole log is on GitHub.
+// shownLines is enough to find the reason; the whole log is on its page.
 const shownLines = 200
 
 var (
-	logTimeRe = regexp.MustCompile(`(?m)^\x{FEFF}?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z `)
+	// After the time GitLab has the stream, and a plus if the line goes on.
+	logTimeRe = regexp.MustCompile(`(?m)^\x{FEFF}?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z (?:[0-9a-f]{2}[OE] )?`)
+	logMoreRe = regexp.MustCompile(`\n\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z [0-9a-f]{2}[OE]\+`)
+	sectionRe = regexp.MustCompile(`section_(?:start|end):\d+:\S+\r`)
 	ansiRe    = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]")
 )
 
 // LogExcerpt returns the lines up to the last error, since the cleanup steps
 // after it are of no interest, or the end of the log if there is no error.
 func LogExcerpt(log string) string {
-	log = ansiRe.ReplaceAllString(logTimeRe.ReplaceAllString(strings.ReplaceAll(log, "\r\n", "\n"), ""), "")
+	log = logMoreRe.ReplaceAllString(strings.ReplaceAll(log, "\r\n", "\n"), "")
+	for _, re := range []*regexp.Regexp{logTimeRe, sectionRe, ansiRe} {
+		log = re.ReplaceAllString(log, "")
+	}
 	lines := strings.Split(strings.TrimSpace(log), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.HasPrefix(lines[i], "##[error]") {

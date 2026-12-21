@@ -11,12 +11,12 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/manager"
-	"github.com/tozapid/github-runner-docker/internal/stats"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/manager"
+	"github.com/tozapid/runpier/internal/stats"
 )
 
 func TestMain(m *testing.M) {
@@ -60,10 +60,13 @@ func screen(u *ui) string { return ansi.Strip(u.View().Content) }
 func choose(t *testing.T, u *ui, title string) {
 	t.Helper()
 	u.page = core.PageSettings
-	for i, r := range u.settings() {
-		if r.title == title {
-			u.cursor[core.PageSettings] = i
-			return
+	for s := range core.SectionTitles() {
+		u.section = s + 1
+		for i, r := range u.settings() {
+			if r.title == title {
+				u.cursor[core.PageSettings] = i
+				return
+			}
 		}
 	}
 	t.Fatal("no line", title)
@@ -72,7 +75,7 @@ func choose(t *testing.T, u *ui, title string) {
 func snapshot() manager.Snapshot {
 	now := time.Now()
 	return manager.Snapshot{SignedIn: true, Enabled: true,
-		Runs: []github.Run{
+		Runs: []forge.Run{
 			{ID: 3, Repo: "me/app", Name: "CI", Number: 12, Title: "Add \x1b]0;evil\x07feature\x1b[2J", Branch: "main", Status: "in_progress", Created: now},
 			{ID: 2, Repo: "me/app", Name: "CI", Number: 11, Title: "Fix bug", Branch: "main", Status: "completed", Conclusion: "failure", Created: now}},
 		Targets: []manager.Target{{Name: "me/app", Warm: 1, Cold: 3, Idle: 1, Busy: 1, Queued: 2}, {Name: "acme", Err: "GitHub 403: Forbidden"}},
@@ -93,7 +96,7 @@ func TestPages(t *testing.T) {
 	for range 50 {
 		u.AddEvent(manager.Event{Time: time.Now(), Text: "me/app: runner\nstarted"})
 	}
-	want := []string{"grd-1", "CI #12 · Add feature", "Jobs finished", "me/app: runner started", "Cold 3 · gpu · Common image"}
+	want := []string{"grd-1", "CI #12 · Add feature", "Jobs finished", "me/app: runner started", "GitLab"}
 	for _, size := range [][2]int{{100, 40}, {60, 24}, {30, 10}, {20, 8}, {5, 2}, {0, 0}} {
 		u.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		for page, text := range want {
@@ -117,7 +120,7 @@ func TestRuns(t *testing.T) {
 	s := snapshot()
 	u.SetSnapshot(s)
 	press(u, "2", "down")
-	s.Runs = append([]github.Run{{ID: 4, Name: "new", Status: "queued"}}, s.Runs...)
+	s.Runs = append([]forge.Run{{ID: 4, Name: "new", Status: "queued"}}, s.Runs...)
 	u.SetSnapshot(s)
 	if r := u.selectedRun(); r == nil || r.ID != 2 {
 		t.Fatal("selection is lost", r)
@@ -126,11 +129,10 @@ func TestRuns(t *testing.T) {
 	if u.run == nil || u.run.run.ID != 2 {
 		t.Fatal("the run is not open")
 	}
-	u.run.loaded, u.run.jobs = true, []github.Job{{Name: "build", Status: "completed", Conclusion: "failure"}}
+	u.run.loaded, u.run.jobs = true, []forge.Job{{Name: "build", Status: "completed", Conclusion: "failure"}}
 	if !strings.Contains(screen(u), "build") {
 		t.Fatal(screen(u))
 	}
-	u.GH = github.New("x")
 	press(u, "r")
 	if _, ok := u.overlay.(*confirm); !ok {
 		t.Fatal("re-run without a question")
@@ -193,6 +195,28 @@ func TestTargets(t *testing.T) {
 	press(u, "d", "y")
 	if n := len(u.Cfg.Targets); n != 2 || u.Cfg.Targets[0].Name != "me/q" {
 		t.Fatal(u.Cfg.Targets)
+	}
+}
+
+func TestSections(t *testing.T) {
+	u := newTestUI(t)
+	u.page = core.PageSettings
+	press(u, "enter")
+	if s := screen(u); !strings.Contains(s, "Cold 3 · gpu · Common image") || strings.Contains(s, "GitLab") {
+		t.Fatal(s)
+	}
+	press(u, "esc", "down", "enter")
+	if s := screen(u); !strings.Contains(s, "GitLab account") || strings.Contains(s, "me/app") {
+		t.Fatal(s)
+	}
+	choose(t, u, "+ Add a project or a group")
+	press(u, "enter", "=g/p", "enter")
+	if n := len(u.Cfg.Targets); n != 2 || u.Cfg.Targets[1].Name != "gitlab:g/p" {
+		t.Fatal(u.Cfg.Targets, screen(u))
+	}
+	press(u, "esc")
+	if u.section != 0 || u.cursor[core.PageSettings] != int(core.SectionGitLab) {
+		t.Fatal(u.section, u.cursor)
 	}
 }
 

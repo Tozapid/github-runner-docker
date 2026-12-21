@@ -1,4 +1,4 @@
-// Command github-runner-docker runs GitHub Actions runners in containers. It is
+// Command runpier runs GitHub Actions and GitLab CI runners in containers. It is
 // controlled from the status bar and a window, or in the terminal with --tui.
 // A build with the tag nogui has only the terminal and needs no C compiler.
 package main
@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/tozapid/github-runner-docker/internal/build"
+	"github.com/tozapid/runpier/internal/build"
 )
 
 func main() {

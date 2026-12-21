@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
-	"strings"
 	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/manager"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/manager"
 )
 
 const maxEvents = 500
@@ -32,6 +31,7 @@ type ui struct {
 	snap          manager.Snapshot
 	events        []manager.Event // newest first
 	run           *runView        // an open workflow run
+	section       int             // an open section of the settings from 1, or 0
 	overlay       overlay         // nil if there is none
 	notice        string          // until the next key
 	drafts        map[string]string
@@ -116,7 +116,7 @@ func (u *ui) JobFinished() {}
 
 // AccountChanged follows the restored sign-in.
 func (u *ui) AccountChanged() {
-	if u.GH == nil {
+	if !u.SignedIn() {
 		u.page = core.PageSettings
 	}
 }
@@ -208,7 +208,10 @@ func (u *ui) key(k string) {
 	}
 }
 
-func (u *ui) selectPage(n int) { u.page, u.run = n, nil }
+func (u *ui) selectPage(n int) {
+	u.page, u.run = n, nil
+	u.closeSection()
+}
 
 // count returns the number of lines that can be selected on the page.
 func (u *ui) count() int {
@@ -250,7 +253,7 @@ func move(c *int, n int, key string) bool {
 // open shows a page in the browser. Over SSH there may be none, so the address
 // is shown too.
 func (u *ui) open(link string) {
-	if !strings.HasPrefix(link, "https://") {
+	if !u.IsLink(link) {
 		return
 	}
 	u.notice = link
@@ -266,7 +269,7 @@ func (u *ui) open(link string) {
 	go func() { _ = c.Run() }()
 }
 
-func (u *ui) selectedRun() *github.Run {
+func (u *ui) selectedRun() *forge.Run {
 	if c := u.cursor[core.PageRuns]; c < len(u.snap.Runs) {
 		return &u.snap.Runs[c]
 	}

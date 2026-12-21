@@ -13,7 +13,7 @@ import (
 // HiddenFlag makes the application start without its window.
 const HiddenFlag = "--hidden"
 
-const name = "com.tozapid.githubrunnerdocker"
+const name = "com.tozapid.runpier"
 
 // program is the file that has to be started.
 func program() (string, error) {

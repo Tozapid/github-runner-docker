@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/github"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/forge"
 )
 
 // With many repositories, each check reads the most recently pushed ones, the
@@ -21,17 +21,17 @@ const (
 
 // repoScan is the state of one repository: recent runs and jobs of unfinished ones.
 type repoScan struct {
-	runs []github.Run
-	jobs []github.Job
+	runs []forge.Run
+	jobs []forge.Job
 	err  error
 }
 
 func (s repoScan) active() bool {
-	return slices.ContainsFunc(s.runs, github.Run.Active)
+	return slices.ContainsFunc(s.runs, forge.Run.Active)
 }
 
 // scanRepos reads the repositories that are not in fresh yet.
-func scanRepos(ctx context.Context, gh GitHub, repos []string, fresh map[string]repoScan) {
+func scanRepos(ctx context.Context, gh forge.Service, repos []string, fresh map[string]repoScan) {
 	var (
 		mu   sync.Mutex
 		wg   sync.WaitGroup
@@ -47,40 +47,14 @@ func scanRepos(ctx context.Context, gh GitHub, repos []string, fresh map[string]
 		slot <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slot }()
-			s := scanRepo(ctx, gh, repo)
+			var s repoScan
+			s.runs, s.jobs, s.err = gh.Scan(ctx, repo)
 			mu.Lock()
 			defer mu.Unlock()
 			fresh[strings.ToLower(repo)] = s
 		})
 	}
 	wg.Wait()
-}
-
-func scanRepo(ctx context.Context, gh GitHub, repo string) (s repoScan) {
-	seen := map[int64]bool{}
-	// The second request finds old queued runs that are not on the first page.
-	for _, status := range []string{"", "queued"} {
-		list, err := gh.Runs(ctx, repo, status)
-		if err != nil {
-			return repoScan{err: err}
-		}
-		for _, r := range list {
-			if seen[r.ID] {
-				continue
-			}
-			seen[r.ID] = true
-			s.runs = append(s.runs, r)
-			if !r.Active() || r.Status == "pending" || r.Status == "requested" {
-				continue
-			}
-			jobs, err := gh.Jobs(ctx, repo, r.ID)
-			if err != nil {
-				return repoScan{err: err}
-			}
-			s.jobs = append(s.jobs, jobs...)
-		}
-	}
-	return s
 }
 
 // ownRepos is the state of the config.AllRepos target.
@@ -166,12 +140,12 @@ func (m *Manager) serveOwn(ctx context.Context, e env, all config.Target, st *Ta
 	var (
 		runners  []Runner
 		firstErr error
-		waiting  []github.Job
-		labels   = runnerLabels(all.Labels)
+		waiting  []forge.Job
+		labels   = runnerLabels(all)
 	)
 	for _, repo := range picked {
 		s := e.fresh[strings.ToLower(repo)]
-		if !github.RetryAt(s.err).IsZero() {
+		if !forge.RetryAt(s.err).IsZero() {
 			return runners, s.err
 		}
 		// One inaccessible repository must not stop the others.
@@ -181,7 +155,7 @@ func (m *Manager) serveOwn(ctx context.Context, e env, all config.Target, st *Ta
 		}
 		m.own.scans[strings.ToLower(repo)] = s
 		waiting = append(waiting, s.jobs...)
-		if countQueued(s.jobs, labels) == 0 && len(e.byTarget[repo]) == 0 {
+		if countQueued(s.jobs, labels, false) == 0 && len(e.byTarget[repo]) == 0 {
 			continue
 		}
 		own := running(repo)

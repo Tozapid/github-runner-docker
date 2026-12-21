@@ -11,13 +11,15 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
-// accountBox signs in and out.
+// accountBox signs in to a host and out of it.
 type accountBox struct {
 	u               *UI
+	host            core.Host
 	root            *fyne.Container
 	status          *widget.Label
 	token           *lineEntry
@@ -26,8 +28,7 @@ type accountBox struct {
 }
 
 func newAccountBox(u *UI) *accountBox {
-	a := &accountBox{u: u, status: widget.NewLabel("")}
-	a.status.Wrapping = fyne.TextWrapWord
+	a := accountFrame(u, core.GitHub)
 	token := u.passwordEntry("Personal access token")
 	useToken := widget.NewButton(i18n.T("Sign in with token"), func() {
 		t := strings.TrimSpace(token.Text)
@@ -40,13 +41,47 @@ func newAccountBox(u *UI) *accountBox {
 	a.token = token
 	a.buttons = []*widget.Button{useToken, browser, gh}
 	a.signIn = container.NewVBox(container.NewHBox(browser, gh), container.NewBorder(nil, nil, nil, useToken, token))
+	a.build()
+	return a
+}
+
+func accountFrame(u *UI, h core.Host) *accountBox {
+	a := &accountBox{u: u, host: h, status: widget.NewLabel("")}
+	a.status.Wrapping = fyne.TextWrapWord
+	return a
+}
+
+func (a *accountBox) build() {
 	a.signOut = container.NewHBox(widget.NewButtonWithIcon(i18n.T("Sign out"), theme.LogoutIcon(), a.logout))
 	a.root = container.NewVBox(container.NewBorder(nil, nil, nil, a.signOut, a.status), a.signIn)
+}
+
+func newGitLabBox(u *UI) *accountBox {
+	a := accountFrame(u, core.GitLab)
+	address, token := u.entry(u.Cfg.GitLabURL, config.GitLabURL), u.passwordEntry("Personal access token")
+	create := widget.NewButtonWithIcon(i18n.T("Create a token"), theme.MailForwardIcon(), func() {
+		page, err := core.GitLabTokenURL(address.Text)
+		if err != nil {
+			dialog.ShowError(err, u.win)
+			return
+		}
+		u.open(page)
+	})
+	signIn := widget.NewButton(i18n.T("Sign in with token"), func() {
+		at, t := address.Text, strings.TrimSpace(token.Text)
+		token.SetText("")
+		a.verify(func() (core.Session, error) { return u.SignInGitLab(at, t) })
+	})
+	signIn.Importance = widget.HighImportance
+	a.token = token
+	a.buttons = []*widget.Button{signIn}
+	a.signIn = container.NewVBox(container.NewBorder(nil, nil, nil, create, address), container.NewBorder(nil, nil, nil, signIn, token))
+	a.build()
 	return a
 }
 
 func (a *accountBox) refresh() {
-	a.status.SetText(a.u.Account())
+	a.status.SetText(a.u.AccountText(a.host))
 	show := func(c *fyne.Container, on bool) {
 		if on {
 			c.Show()
@@ -54,8 +89,8 @@ func (a *accountBox) refresh() {
 			c.Hide()
 		}
 	}
-	show(a.signIn, a.u.Login == "")
-	show(a.signOut, a.u.GH != nil)
+	show(a.signIn, a.u.Accounts[a.host].Login == "")
+	show(a.signOut, a.u.Accounts[a.host].SignedIn)
 }
 
 func (a *accountBox) busy(on bool) {
@@ -113,7 +148,7 @@ func (a *accountBox) device() {
 				u.open(code.VerificationURI)
 			})
 			openPage.Importance = widget.HighImportance
-			d = dialog.NewCustom(i18n.T("Sign in to GitHub"), i18n.T("Cancel"), container.NewVBox(
+			d = dialog.NewCustom(i18n.F("Sign in to %s", core.GitHub), i18n.T("Cancel"), container.NewVBox(
 				widget.NewLabel(i18n.F("Enter this code at %s", code.VerificationURI)), entry, openPage,
 				widget.NewProgressBarInfinite()), u.win)
 			d.SetOnClosed(cancel)
@@ -137,13 +172,14 @@ func (a *accountBox) device() {
 
 func (a *accountBox) logout() {
 	u := a.u
-	if err := u.Forget(); err != nil {
+	address := u.Cfg.GitLabURL
+	if err := u.Forget(a.host); err != nil {
 		dialog.ShowError(err, u.win)
 	}
 	a.refresh()
 	a.busy(true)
 	go func() {
-		err := u.SignOut()
+		err := u.SignOut(a.host, address)
 		fyne.Do(func() {
 			a.busy(false)
 			if err != nil {

@@ -10,16 +10,18 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
-	"github.com/tozapid/github-runner-docker/internal/stats"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
+	"github.com/tozapid/runpier/internal/stats"
 )
 
 const (
@@ -36,21 +38,11 @@ const (
 	maxBackoff   = 10 * time.Minute
 )
 
-type GitHub interface {
-	Runners(ctx context.Context, target string) ([]github.Runner, error)
-	CreateJITRunner(ctx context.Context, target, name string, labels []string) (int64, string, error)
-	DeleteRunner(ctx context.Context, target string, id int64) error
-	OrgRepos(ctx context.Context, org string, limit int) ([]string, error)
-	UserRepos(ctx context.Context) ([]github.Repo, error)
-	Runs(ctx context.Context, repo, status string) ([]github.Run, error)
-	Jobs(ctx context.Context, repo string, run int64) ([]github.Job, error)
-}
-
 type Engine interface {
 	Run(ctx context.Context, s engine.Spec) error
 	List(ctx context.Context) ([]engine.Container, error)
 	Logs(ctx context.Context, id string, lines int) (string, error)
-	Remove(ctx context.Context, id string) error
+	Remove(ctx context.Context, name string) error
 	Pull(ctx context.Context, image string) error
 	HasImage(ctx context.Context, image string) bool
 	Build(ctx context.Context, dockerfile string, full bool) error
@@ -98,7 +90,7 @@ type Snapshot struct {
 	Err      string
 	Targets  []Target
 	Runners  []Runner
-	Runs     []github.Run
+	Runs     []forge.Run
 }
 
 type Event struct {
@@ -111,7 +103,7 @@ type Event struct {
 // env is what one check works with.
 type env struct {
 	cfg      config.Config
-	gh       GitHub
+	gh       forge.GitHub
 	eng      Engine // nil if it is not available
 	enabled  bool   // runners may be started
 	fresh    map[string]repoScan
@@ -135,27 +127,27 @@ type Manager struct {
 
 	mu         sync.Mutex // guards the fields below
 	cfg        config.Config
-	gh         GitHub
+	gh         forge.GitHub
 	enabled    bool // chosen by the user
 	draining   bool // set by Drain until the next sign-in
 	snap       Snapshot
 	tickCancel context.CancelFunc
 	background context.Context // for work that outlives a check
 	images     map[string]*imageState
-	expelled   map[string]bool // IDs of containers removed by the guard
+	expelled   map[string]bool // runners removed by the guard
 
 	work sync.Mutex // held while containers are being changed; guards the rest
 
 	eng          Engine
 	engName      string
 	busySeen     map[string]bool
-	jobs         map[string]github.Job // by the name of the runner
+	jobs         map[string]forge.Job // by the name of the runner
 	battery      bool
 	offlineSince map[string]time.Time
 	backoffs     map[string]*backoff
 	activeRuns   map[int64]bool
 	lastErr      map[string]string
-	pausedUntil  time.Time
+	paused       map[bool]time.Time // end of the rate limit of a service; the key is forge.IsGitLab
 	own          ownRepos
 	guard        guard
 }
@@ -166,8 +158,8 @@ func New(cfg config.Config, detect func(context.Context, string) (Engine, error)
 		cfg: cfg, enabled: cfg.StartOnLaunch, detect: detect, onState: onState, onEvent: onEvent,
 		wake:       make(chan struct{}, 1),
 		background: context.Background(), images: map[string]*imageState{}, expelled: map[string]bool{},
-		busySeen: map[string]bool{}, jobs: map[string]github.Job{}, offlineSince: map[string]time.Time{},
-		backoffs: map[string]*backoff{}, activeRuns: map[int64]bool{}, lastErr: map[string]string{},
+		busySeen: map[string]bool{}, jobs: map[string]forge.Job{}, offlineSince: map[string]time.Time{},
+		paused: map[bool]time.Time{}, backoffs: map[string]*backoff{}, activeRuns: map[int64]bool{}, lastErr: map[string]string{},
 	}
 }
 
@@ -187,10 +179,10 @@ func (m *Manager) SetConfig(c config.Config) {
 }
 
 // SetClient may block until the current check ends. nil means signed out.
-func (m *Manager) SetClient(gh GitHub) {
+func (m *Manager) SetClient(gh forge.GitHub) {
 	m.work.Lock() // a check in progress must not publish its result after this
 	defer m.work.Unlock()
-	m.pausedUntil = time.Time{} // the limit belonged to the previous token
+	clear(m.paused) // the limit belonged to the previous token
 	m.mu.Lock()
 	m.gh = gh
 	m.draining = false
@@ -254,7 +246,7 @@ func (m *Manager) report(key string, err error) string {
 	if m.lastErr[key] != s {
 		m.lastErr[key] = s
 		// Nothing works without access, and the window may be closed.
-		m.event(true, github.IsStatus(err, http.StatusUnauthorized), key+": "+s)
+		m.event(true, forge.IsStatus(err, http.StatusUnauthorized), key+": "+s)
 	}
 	return s
 }
@@ -291,9 +283,6 @@ func (m *Manager) tick(ctx context.Context) {
 		m.keepAwake(false)
 		return
 	}
-	if time.Now().Before(m.pausedUntil) {
-		return
-	}
 	if m.onBattery(e.cfg) {
 		e.enabled = false
 	}
@@ -308,7 +297,11 @@ func (m *Manager) tick(ctx context.Context) {
 		m.refreshImages(e.cfg, eng)
 	}
 
-	ownErr := m.listOwn(ctx, e)
+	wait := func(target string) bool { return time.Now().Before(m.paused[forge.IsGitLab(target)]) }
+	var ownErr error
+	if !wait(config.AllRepos) {
+		ownErr = m.listOwn(ctx, e)
+	}
 	targets := e.cfg.Targets
 	if ownErr == nil { // otherwise it is not known what was removed
 		targets = append(slices.Clip(targets), m.removedTargets(e.cfg, containers)...)
@@ -317,7 +310,23 @@ func (m *Manager) tick(ctx context.Context) {
 		states  []Target
 		runners []Runner
 	)
+	m.mu.Lock()
+	for _, x := range m.snap.Targets { // what is known about a service that has to wait
+		if wait(x.Name) {
+			states = append(states, x)
+		}
+	}
+	for _, r := range m.snap.Runners {
+		if wait(r.Target) {
+			runners = append(runners, r)
+		}
+	}
+	m.mu.Unlock()
+	skip := map[bool]bool{false: wait(""), true: wait(forge.GitLabPrefix)}
 	for i, t := range targets {
+		if skip[forge.IsGitLab(t.Name)] {
+			continue
+		}
 		removed := i >= len(e.cfg.Targets)
 		st := Target{Name: t.Name, Warm: t.Warm, Cold: t.Cold}
 		var rs []Runner
@@ -334,12 +343,12 @@ func (m *Manager) tick(ctx context.Context) {
 			return
 		}
 		runners = append(runners, rs...)
-		if until := github.RetryAt(err); !until.IsZero() {
-			m.pausedUntil = until
+		if until := forge.RetryAt(err); !until.IsZero() {
+			m.paused[forge.IsGitLab(t.Name)] = until
 		}
 		st.Err = m.report(t.Name, err)
 		if err == nil {
-			m.report(i18n.F("%s — labels", t.Name), missingError(st.Missing))
+			m.report(i18n.F("%s — labels", t.Name), missingError(st.Missing, forge.IsGitLab(t.Name)))
 		}
 		if !removed || st.Idle+st.Busy > 0 {
 			states = append(states, st)
@@ -387,8 +396,8 @@ func (m *Manager) removedTargets(cfg config.Config, containers []engine.Containe
 }
 
 // knownRuns returns the runs of all repositories, the newest first.
-func (m *Manager) knownRuns(fresh map[string]repoScan) []github.Run {
-	byID := map[int64]github.Run{}
+func (m *Manager) knownRuns(fresh map[string]repoScan) []forge.Run {
+	byID := map[int64]forge.Run{}
 	for _, scans := range []map[string]repoScan{m.own.scans, fresh} {
 		for _, s := range scans {
 			for _, r := range s.runs {
@@ -396,7 +405,7 @@ func (m *Manager) knownRuns(fresh map[string]repoScan) []github.Run {
 			}
 		}
 	}
-	return slices.SortedFunc(maps.Values(byID), func(a, b github.Run) int {
+	return slices.SortedFunc(maps.Values(byID), func(a, b forge.Run) int {
 		return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
 	})
 }
@@ -428,21 +437,20 @@ func (m *Manager) serve(ctx context.Context, e env, t config.Target, removed boo
 	if err != nil {
 		return nil, err
 	}
-	st.Missing = missingLabels(jobs, runnerLabels(t.Labels))
+	if t.Name != config.WholeGitLab { // the jobs of the whole instance may be for other runners
+		st.Missing = missingLabels(jobs, runnerLabels(t))
+	}
 	return m.reconcile(ctx, e, t, jobs, st)
 }
 
 // collect reads recent runs of the target and returns jobs of unfinished ones.
-func collect(ctx context.Context, e env, t config.Target) ([]github.Job, error) {
-	repos := []string{t.Name}
-	if t.IsOrg() {
-		var err error
-		if repos, err = e.gh.OrgRepos(ctx, t.Name, orgRepoLimit); err != nil {
-			return nil, err
-		}
+func collect(ctx context.Context, e env, t config.Target) ([]forge.Job, error) {
+	repos, err := e.gh.Repos(ctx, t.Name, orgRepoLimit)
+	if err != nil {
+		return nil, err
 	}
 	scanRepos(ctx, e.gh, repos, e.fresh)
-	var all []github.Job
+	var all []forge.Job
 	for _, repo := range repos {
 		s := e.fresh[strings.ToLower(repo)]
 		if s.err != nil {
@@ -453,21 +461,21 @@ func collect(ctx context.Context, e env, t config.Target) ([]github.Job, error) 
 	return all, nil
 }
 
-func (m *Manager) trackRun(r github.Run) {
+func (m *Manager) trackRun(r forge.Run) {
 	if r.Active() {
 		m.activeRuns[r.ID] = true
 		return
 	}
 	if m.activeRuns[r.ID] {
 		delete(m.activeRuns, r.ID)
-		m.event(github.Failed(r.Conclusion), true, fmt.Sprintf("%s: %s #%d — %s", r.Repo, r.Name, r.Number, StatusText(r.Status, r.Conclusion)))
+		m.event(forge.Failed(r.Conclusion), true, fmt.Sprintf("%s: %s #%d — %s", r.Repo, r.Name, r.Number, StatusText(r.Status, r.Conclusion)))
 	}
 }
 
 // reconcile brings the number of runners of one target to the planned one.
-func (m *Manager) reconcile(ctx context.Context, e env, t config.Target, jobs []github.Job, st *Target) ([]Runner, error) {
+func (m *Manager) reconcile(ctx context.Context, e env, t config.Target, jobs []forge.Job, st *Target) ([]Runner, error) {
 	containers := e.byTarget[t.Name]
-	st.Queued = countQueued(jobs, runnerLabels(t.Labels))
+	st.Queued = countQueued(jobs, runnerLabels(t), forge.IsGitLab(t.Name))
 	if e.eng == nil || (!e.enabled && len(containers) == 0) {
 		return nil, nil
 	}
@@ -475,10 +483,11 @@ func (m *Manager) reconcile(ctx context.Context, e env, t config.Target, jobs []
 	if err != nil {
 		return nil, err
 	}
-	byID := map[int64]github.Runner{}
+	byID := map[int64]forge.Runner{}
 	for _, r := range remote {
 		byID[r.ID] = r
 	}
+	m.removeDead(ctx, e, t.Name, remote)
 	for _, j := range jobs {
 		if j.Status == "in_progress" && j.RunnerName != "" {
 			m.jobs[j.RunnerName] = j
@@ -503,7 +512,7 @@ func (m *Manager) reconcile(ctx context.Context, e env, t config.Target, jobs []
 		r, registered := byID[c.RunnerID]
 		v.State = m.state(c.Name, r, registered)
 		if v.State == Starting && time.Since(m.offlineSince[c.Name]) > offlineLimit {
-			m.fail(i18n.F("%s: runner %s is not connected to GitHub, restarting", t.Name, c.Name))
+			m.fail(i18n.F("%s: runner %s is not connected, restarting", t.Name, c.Name))
 			if err := stop(ctx, e, c); err != nil {
 				return alive, err
 			}
@@ -535,7 +544,7 @@ func (m *Manager) reconcile(ctx context.Context, e env, t config.Target, jobs []
 
 // state finds out what a runner with a running container does, and since when
 // it is not connected. r is empty if the runner is not registered.
-func (m *Manager) state(name string, r github.Runner, registered bool) State {
+func (m *Manager) state(name string, r forge.Runner, registered bool) State {
 	// GitHub forgets the runner a bit earlier than its container exits.
 	if _, hasJob := m.jobs[name]; r.Busy || hasJob || (!registered && m.busySeen[name]) {
 		m.busySeen[name] = true
@@ -563,7 +572,7 @@ func (m *Manager) stopIdle(ctx context.Context, e env, alive []Runner, idle map[
 		}
 		n--
 		err := stop(ctx, e, c)
-		if github.IsStatus(err, http.StatusUnprocessableEntity) { // has just got a job
+		if forge.IsStatus(err, http.StatusUnprocessableEntity) { // has just got a job
 			left = append(left, r)
 			continue
 		}
@@ -583,11 +592,14 @@ func (m *Manager) startRunners(ctx context.Context, e env, t config.Target, n in
 		st.BackoffUntil = b.until
 		return nil, nil
 	}
-	image, err := m.ensureImage(ctx, e.eng, imageOf(e.cfg, t))
+	image, err := m.prepareImages(ctx, e, t)
 	if err != nil || image == "" {
 		return nil, err
 	}
 	spec := engine.Spec{Target: t.Name, Image: image, CPUs: e.cfg.CPUs, Memory: e.cfg.Memory, DockerSocket: e.cfg.DockerSocket}
+	if forge.IsGitLab(t.Name) {
+		spec.GitLab = e.cfg.GitLabURL
+	}
 	var started []Runner
 	for ; n > 0 && ctx.Err() == nil && m.isEnabled(); n-- {
 		if e.cfg.Cache {
@@ -596,7 +608,7 @@ func (m *Manager) startRunners(ctx context.Context, e env, t config.Target, n in
 			}
 			slots[spec.CacheSlot] = true
 		}
-		r, err := start(ctx, e, spec, runnerLabels(t.Labels))
+		r, err := start(ctx, e, spec, runnerLabels(t))
 		if err != nil {
 			b.fail()
 			return started, err
@@ -618,8 +630,9 @@ func (b *backoff) fail() {
 func (m *Manager) finish(ctx context.Context, e env, c engine.Container, b *backoff) {
 	// The exit code is not reliable: run.sh returns 0 after a fatal error.
 	log, _ := e.eng.Logs(ctx, c.ID, 5000) // the runner prints its diagnostics too
+	log = colorRe.ReplaceAllString(log, "")
 	// A short job could be missed between two polls.
-	worked := m.busySeen[c.Name] || strings.Contains(log, "Running job:")
+	worked := m.busySeen[c.Name] || hadJob(log)
 	if worked {
 		*b = backoff{}
 		m.info(i18n.F("%s: runner %s finished its job", c.Target, c.Name))
@@ -646,23 +659,23 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines[max(0, len(lines)-n):], " | ")
 }
 
-// stop unregisters the runner first. GitHub refuses that while a job is
+// stop unregisters the runner first. That is refused while a job is
 // running, so a job can never be killed by a race.
 func stop(ctx context.Context, e env, c engine.Container) error {
-	if err := e.gh.DeleteRunner(ctx, c.Target, c.RunnerID); err != nil {
+	if err := e.gh.DeleteRunner(ctx, c.Target, c.RunnerID, !c.Running); err != nil {
 		return err
 	}
-	return e.eng.Remove(ctx, c.ID)
+	return e.eng.Remove(ctx, c.Name)
 }
 
 func start(ctx context.Context, e env, spec engine.Spec, labels []string) (Runner, error) {
 	var rnd [5]byte
 	rand.Read(rnd[:])
-	spec.Name = "grd-" + hex.EncodeToString(rnd[:])
-	// Not cancellable: GitHub would keep a registration whose ID is unknown here.
+	spec.Name = hostName + "-" + hex.EncodeToString(rnd[:])
+	// Not cancellable: the service would keep a registration whose ID is unknown here.
 	// The client has its own timeout.
 	var err error
-	spec.RunnerID, spec.JITConfig, err = e.gh.CreateJITRunner(context.WithoutCancel(ctx), spec.Target, spec.Name, labels)
+	spec.RunnerID, spec.Secret, err = e.gh.CreateRunner(context.WithoutCancel(ctx), spec.Target, spec.Name, labels)
 	if err != nil {
 		return Runner{}, err
 	}
@@ -672,7 +685,7 @@ func start(ctx context.Context, e env, spec engine.Spec, labels []string) (Runne
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 		_ = e.eng.Remove(cctx, spec.Name)
-		_ = e.gh.DeleteRunner(cctx, spec.Target, spec.RunnerID)
+		_ = e.gh.DeleteRunner(cctx, spec.Target, spec.RunnerID, true)
 		return Runner{}, err
 	}
 	return Runner{Name: spec.Name, Target: spec.Target, State: Starting, Created: time.Now()}, nil
@@ -686,16 +699,16 @@ func (m *Manager) prune(containers []engine.Container) {
 	}
 	maps.DeleteFunc(m.busySeen, func(name string, _ bool) bool { return !running[name] })
 	maps.DeleteFunc(m.offlineSince, func(name string, _ time.Time) bool { return !running[name] })
-	maps.DeleteFunc(m.jobs, func(name string, _ github.Job) bool {
+	maps.DeleteFunc(m.jobs, func(name string, _ forge.Job) bool {
 		_, exists := running[name]
 		return !exists
 	})
 }
 
-// Drain stops starting runners until the next SetClient and removes all runners
-// that have no job. Busy ones finish on their own and are picked up by the next
-// launch.
-func (m *Manager) Drain(ctx context.Context) {
+// Drain stops starting runners until the next SetClient and removes the runners
+// of these targets that have no job. Busy ones finish on their own and are
+// picked up by the next launch.
+func (m *Manager) Drain(ctx context.Context, of func(target string) bool) {
 	m.mu.Lock()
 	m.draining = true
 	if m.tickCancel != nil {
@@ -715,6 +728,9 @@ func (m *Manager) Drain(ctx context.Context) {
 	}
 	var wg sync.WaitGroup
 	for target, cs := range groupByTarget(list) {
+		if !of(target) {
+			continue
+		}
 		wg.Go(func() {
 			// If there is no access to the target, DeleteRunner would report a
 			// busy runner as missing.
@@ -735,6 +751,42 @@ func (m *Manager) Drain(ctx context.Context) {
 		})
 	}
 	wg.Wait()
+}
+
+// removeDead removes registrations of our runners whose containers were lost.
+// GitHub does this itself.
+func (m *Manager) removeDead(ctx context.Context, e env, target string, remote []forge.Runner) {
+	for _, r := range remote {
+		exists := func(c engine.Container) bool { return c.RunnerID == r.ID }
+		if r.Dead && ownName(r.Name) && !slices.ContainsFunc(e.byTarget[target], exists) {
+			_ = e.gh.DeleteRunner(ctx, target, r.ID, true)
+		}
+	}
+}
+
+// hostName starts the names of runners, so that the services show where they
+// run.
+var hostName = computerName()
+
+func computerName() string {
+	name, _ := os.Hostname()
+	return cleanName(name)
+}
+
+// cleanName makes a host name fit for the names of runners and containers.
+func cleanName(name string) string {
+	name, _, _ = strings.Cut(name, ".") // the domain
+	name = strings.Trim(regexp.MustCompile(`[^A-Za-z0-9-]+`).ReplaceAllString(name, "-"), "-")
+	if r := []rune(name); len(r) > 40 {
+		name = strings.TrimRight(string(r[:40]), "-")
+	}
+	return cmp.Or(name, "runpier")
+}
+
+// ownName reports whether this computer has named the runner.
+func ownName(name string) bool {
+	id, ok := strings.CutPrefix(name, hostName+"-")
+	return ok && len(id) == 10 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
 // StatusText translates a run or job status.

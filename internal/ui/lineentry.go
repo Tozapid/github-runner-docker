@@ -26,6 +26,7 @@ func (u *UI) newLineEntry(text, hint string, password bool) *lineEntry {
 	e.Wrapping = fyne.TextWrap(fyne.TextTruncateClip) // as in widget.NewEntry
 	e.SetPlaceHolder(hint)
 	e.SetText(text)
+	e.OnChanged = func(string) { u.edited() }
 	return e
 }
 

@@ -5,9 +5,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // Section is a group of settings.
@@ -15,14 +16,15 @@ type Section int
 
 // Order of sections.
 const (
-	SectionTargets Section = iota
+	SectionGitHub Section = iota // as the Host
+	SectionGitLab
 	SectionContainers
 	SectionApp
 )
 
-// Title of the section.
-func (s Section) Title() string {
-	return []string{i18n.T("Where to run"), i18n.T("Containers"), i18n.T("Application")}[s]
+// SectionTitles are in the order of sections.
+func SectionTitles() []string {
+	return []string{GitHub.String(), GitLab.String(), i18n.T("Containers"), i18n.T("Application")}
 }
 
 // Field is a setting that both interfaces show in the same way. Exactly one of
@@ -34,6 +36,7 @@ type Field struct {
 	Empty       string   // shown in place of an empty text
 	Options     []string // of a text, if it is a choice
 	Volumes     bool     // it fills volumes, which ClearCache removes
+	SignIn      bool     // it is about the account of the service
 
 	Bool func(*config.Config) *bool
 	Text func(*config.Config) *string
@@ -66,7 +69,9 @@ func (f Field) Set(c *config.Config, value string) error {
 // Fields of all settings, in the order of sections.
 func Fields() []Field {
 	return []Field{
-		{Section: SectionTargets, Title: i18n.T("Public repositories"), Hint: i18n.T("Include them in “All my repositories”"),
+		{Section: SectionGitHub, SignIn: true, Title: "OAuth Client ID", Hint: i18n.T("For signing in with GitHub in the browser"), Empty: i18n.T("optional"),
+			Text: func(c *config.Config) *string { return &c.ClientID }},
+		{Section: SectionGitHub, Title: i18n.T("Public repositories"), Hint: i18n.T("Include them in “All my repositories”"),
 			Question: i18n.T("A pull request from a fork will be able to run code on this computer.\nFirst require approval for all external contributors in the Actions settings."),
 			Bool:     func(c *config.Config) *bool { return &c.PublicRepos }},
 
@@ -92,19 +97,62 @@ func Fields() []Field {
 		{Section: SectionApp, Title: i18n.T("Notify when workflows finish"), Bool: func(c *config.Config) *bool { return &c.Notify }},
 		{Section: SectionApp, Title: i18n.T("Check for updates automatically"), Bool: func(c *config.Config) *bool { return &c.CheckUpdates }},
 		{Section: SectionApp, Title: i18n.T("Polling interval, seconds"), Int: func(c *config.Config) *int { return &c.PollSeconds }},
-		{Section: SectionApp, Title: "OAuth Client ID", Hint: i18n.T("For signing in with GitHub in the browser"), Empty: i18n.T("optional"),
-			Text: func(c *config.Config) *string { return &c.ClientID }},
 	}
 }
 
-// TargetsHint explains the kinds of runners.
-func TargetsHint() string {
-	return i18n.T("Warm runners are always running and take a job at once. Cold runners start when jobs are queued. At most warm + cold runners work at the same time.\n“All my repositories”: cold runners with a common limit. A repository on its own line uses its own settings.")
+// CommonImageTitle is what a target without its own image uses.
+func CommonImageTitle(target string) string {
+	if HostOf(target) == GitLab {
+		return i18n.T("From .gitlab-ci.yml")
+	}
+	return i18n.T("Common image")
+}
+
+// DefaultImage is the one to start with when an image is entered.
+func DefaultImage(target string) string {
+	if HostOf(target) == GitLab {
+		return config.GitLabJobImage
+	}
+	return config.DefaultImage
+}
+
+// HostOf tells where the target is.
+func HostOf(target string) Host {
+	if forge.IsGitLab(target) {
+		return GitLab
+	}
+	return GitHub
+}
+
+// Prefix of the names of targets in the settings. The user does not enter it.
+func (h Host) Prefix() string {
+	if h == GitLab {
+		return forge.GitLabPrefix
+	}
+	return ""
+}
+
+// EnteredName is the name of a target without the prefix.
+func EnteredName(target string) string { return strings.TrimPrefix(target, forge.GitLabPrefix) }
+
+// TargetTexts are the words for targets of a service.
+type TargetTexts struct{ Name, Example, Add, Labels, Hint string }
+
+// TargetTexts of the service.
+func (h Host) TargetTexts() TargetTexts {
+	common := i18n.T("Warm runners are always running and take a job at once. Cold runners start when jobs are queued. At most warm + cold runners work at the same time.")
+	if h == GitLab {
+		return TargetTexts{i18n.T("Project or group"), i18n.T("group/project or group"), i18n.T("Add a project or a group"), i18n.T("Tags"),
+			common + "\n" + i18n.T("A group serves all its projects. “Whole GitLab” adds shared runners for all projects and needs the token of an administrator. Jobs with these tags and jobs without tags are taken. Jobs run in the images from .gitlab-ci.yml. Only the docker engine is supported.")}
+	}
+	return TargetTexts{i18n.T("Repository"), i18n.T("owner/repo or organization"), i18n.T("Add a repository or an organization"), i18n.T("Labels"),
+		common + "\n" + i18n.T("“All my repositories”: cold runners with a common limit. A repository on its own line uses its own settings.")}
 }
 
 // NewTarget checks the numbers and splits the labels of an entered target.
-func NewTarget(name, warm, cold, labels string) (config.Target, error) {
-	t := config.Target{Name: name}
+func (h Host) NewTarget(name, warm, cold, labels string) (config.Target, error) {
+	name = EnteredName(strings.TrimSpace(name))
+	t := config.Target{Name: h.Prefix() + name}
 	var err1, err2 error
 	t.Warm, err1 = strconv.Atoi(strings.TrimSpace(warm))
 	t.Cold, err2 = strconv.Atoi(strings.TrimSpace(cold))

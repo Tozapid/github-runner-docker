@@ -7,10 +7,10 @@ import (
 	"flag"
 	"strings"
 
-	"github.com/tozapid/github-runner-docker/internal/autostart"
-	"github.com/tozapid/github-runner-docker/internal/build"
-	"github.com/tozapid/github-runner-docker/internal/tui"
-	"github.com/tozapid/github-runner-docker/internal/ui"
+	"github.com/tozapid/runpier/internal/autostart"
+	"github.com/tozapid/runpier/internal/build"
+	"github.com/tozapid/runpier/internal/tui"
+	"github.com/tozapid/runpier/internal/ui"
 )
 
 //go:embed Icon.png

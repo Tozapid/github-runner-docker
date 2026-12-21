@@ -17,7 +17,7 @@ func socketPath(dir string) string {
 	if p := filepath.Join(dir, "app.sock"); len(p) < 100 {
 		return p
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("grd-%.8x.sock", sha256.Sum256([]byte(dir))))
+	return filepath.Join(os.TempDir(), fmt.Sprintf("runpier-%.8x.sock", sha256.Sum256([]byte(dir))))
 }
 
 // Acquire returns false when another copy is running; that copy is then asked

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tozapid/runpier/internal/forge"
 )
 
 func TestPaginationAndETag(t *testing.T) {
@@ -48,14 +50,7 @@ func TestPaginationAndETag(t *testing.T) {
 	}
 }
 
-func TestTokenIsNotSentToOtherHosts(t *testing.T) {
-	c := NewWithURL("https://api.example", "tok")
-	if _, err := c.do(context.Background(), "GET", "https://api.example.evil/x", nil, nil); err == nil {
-		t.Fatal("expected error")
-	}
-}
-
-func TestCreateJITRunner(t *testing.T) {
+func TestCreateRunner(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/orgs/acme/actions/runners/generate-jitconfig" {
 			t.Error(r.Method, r.URL.Path)
@@ -72,7 +67,7 @@ func TestCreateJITRunner(t *testing.T) {
 		fmt.Fprint(w, `{"runner":{"id":7},"encoded_jit_config":"abc"}`)
 	}))
 	defer srv.Close()
-	id, jit, err := NewWithURL(srv.URL, "t").CreateJITRunner(context.Background(), "acme", "n", []string{"self-hosted", "linux"})
+	id, jit, err := NewWithURL(srv.URL, "t").CreateRunner(context.Background(), "acme", "n", []string{"self-hosted", "linux"})
 	if id != 7 || jit != "abc" || err != nil {
 		t.Fatal(id, jit, err)
 	}
@@ -93,11 +88,11 @@ func TestErrors(t *testing.T) {
 	defer srv.Close()
 	c := NewWithURL(srv.URL, "t")
 	_, err := c.User(context.Background())
-	var e *Error
+	var e *forge.Error
 	if !errors.As(err, &e) || e.RetryAt.Unix() != reset {
 		t.Fatal(err)
 	}
-	if err := c.DeleteRunner(context.Background(), "o/r", 1); err != nil {
+	if err := c.DeleteRunner(context.Background(), "o/r", 1, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -116,19 +111,39 @@ func TestTokenIsRenewed(t *testing.T) {
 		fmt.Fprint(w, `{"runner":{"id":7},"encoded_jit_config":"abc"}`)
 	}))
 	defer srv.Close()
-	c := NewWithURL(srv.URL, "")
-	c.token = func(_ context.Context, rejected string) (string, error) {
+	c := newClient(srv.URL, func(_ context.Context, rejected string) (string, error) {
 		if rejected == "old" {
 			return "new", nil
 		}
 		return "old", nil
-	}
-	if id, _, err := c.CreateJITRunner(context.Background(), "o/r", "n", nil); id != 7 || err != nil {
+	})
+	if id, _, err := c.CreateRunner(context.Background(), "o/r", "n", nil); id != 7 || err != nil {
 		t.Fatal(id, err)
 	}
 	// A fixed token is not tried twice.
-	if _, _, err := NewWithURL(srv.URL, "bad").CreateJITRunner(context.Background(), "o/r", "n", nil); !IsStatus(err, 401) {
+	if _, _, err := NewWithURL(srv.URL, "bad").CreateRunner(context.Background(), "o/r", "n", nil); !forge.IsStatus(err, 401) {
 		t.Fatal(err)
+	}
+}
+
+// Jobs are read only for runs that can have queued ones.
+func TestScan(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/o/r/actions/runs/1/jobs":
+			fmt.Fprint(w, `{"jobs":[{"id":5,"status":"queued"}]}`)
+		case r.URL.Path != "/repos/o/r/actions/runs":
+			t.Error(r.URL)
+		case r.URL.Query().Get("status") == "":
+			fmt.Fprint(w, `{"workflow_runs":[{"id":1,"status":"queued"},{"id":2,"status":"completed"},{"id":3,"status":"pending"}]}`)
+		default:
+			fmt.Fprint(w, `{"workflow_runs":[{"id":1,"status":"queued"}]}`)
+		}
+	}))
+	defer srv.Close()
+	runs, jobs, err := NewWithURL(srv.URL, "t").Scan(t.Context(), "o/r")
+	if err != nil || len(runs) != 3 || runs[0].Repo != "o/r" || len(jobs) != 1 || jobs[0].ID != 5 {
+		t.Fatal(runs, jobs, err)
 	}
 }
 

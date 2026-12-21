@@ -1,8 +1,8 @@
 package manager
 
 import (
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // onBattery tells if new runners must wait for mains power.

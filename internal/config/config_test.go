@@ -34,6 +34,26 @@ func TestRoundTripAndNormalize(t *testing.T) {
 	}
 }
 
+func TestNormalizeGitLab(t *testing.T) {
+	c := Default()
+	c.GitLabURL = "https://git.example.com:8443/lab"
+	c.Targets = []Target{{Name: "gitlab:https://git.example.com:8443/lab/g/sub/p/-/jobs/1"}, {Name: "gitlab:git.example.com:8443/lab/g/p.git"}, {Name: "me/app"}, {Name: "gitlab:g"}}
+	c.Normalize()
+	for i, want := range []string{"me/app", "gitlab:g/sub/p", "gitlab:g/p", "gitlab:g"} {
+		if c.Targets[i].Name != want {
+			t.Errorf("%d: %+v", i, c.Targets)
+		}
+	}
+	if err := c.Validate(); err != nil {
+		t.Error(err)
+	}
+	c.Targets = []Target{{Name: "gitlab:https://other.example.com/g/p"}}
+	c.Normalize()
+	if c.Validate() == nil {
+		t.Error("another GitLab")
+	}
+}
+
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	if c, err := Load(filepath.Join(dir, "absent")); err != nil || c.Image != DefaultImage {

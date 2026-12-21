@@ -5,8 +5,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tozapid/github-runner-docker/internal/github"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // plan returns how many runners to start (positive) or to stop (negative).
@@ -19,14 +20,18 @@ func plan(warm, cold, queued, idle, busy int) int {
 }
 
 // runnerLabels returns the full label set. JIT runners get no default labels,
-// so they are added here. Containers are always Linux.
-func runnerLabels(extra []string) []string {
+// so they are added here. Containers are always Linux. GitLab has no default
+// labels, which it calls tags.
+func runnerLabels(t config.Target) []string {
+	if forge.IsGitLab(t.Name) {
+		return t.Labels
+	}
 	arch := map[string]string{"amd64": "X64", "arm64": "ARM64", "arm": "ARM"}[runtime.GOARCH]
 	labels := []string{"self-hosted", "Linux"}
 	if arch != "" {
 		labels = append(labels, arch)
 	}
-	for _, l := range extra {
+	for _, l := range t.Labels {
 		if !hasLabel(labels, l) {
 			labels = append(labels, l)
 		}
@@ -39,11 +44,12 @@ func hasLabel(labels []string, l string) bool {
 }
 
 // countQueued counts queued jobs that a runner with these labels would accept.
-func countQueued(jobs []github.Job, labels []string) int {
+// In GitLab a job may have no labels.
+func countQueued(jobs []forge.Job, labels []string, unlabeled bool) int {
 	n := 0
 	for _, j := range jobs {
 		foreign := func(l string) bool { return !hasLabel(labels, l) }
-		if j.Status == "queued" && len(j.Labels) > 0 && !slices.ContainsFunc(j.Labels, foreign) {
+		if j.Status == "queued" && (unlabeled || len(j.Labels) > 0) && !slices.ContainsFunc(j.Labels, foreign) {
 			n++
 		}
 	}
@@ -51,8 +57,8 @@ func countQueued(jobs []github.Job, labels []string) int {
 }
 
 // missingLabels returns labels that keep queued jobs from these runners. Jobs
-// for runners hosted by GitHub are not counted.
-func missingLabels(jobs []github.Job, labels []string) []string {
+// for runners hosted by GitHub and GitLab are not counted.
+func missingLabels(jobs []forge.Job, labels []string) []string {
 	var missing []string
 	for _, j := range jobs {
 		if j.Status != "queued" || slices.ContainsFunc(j.Labels, isHosted) {
@@ -69,7 +75,7 @@ func missingLabels(jobs []github.Job, labels []string) []string {
 }
 
 func isHosted(label string) bool {
-	for _, p := range []string{"ubuntu-", "windows-", "macos-"} {
+	for _, p := range []string{"ubuntu-", "windows-", "macos-", "saas-"} {
 		if strings.HasPrefix(strings.ToLower(label), p) {
 			return true
 		}
@@ -77,9 +83,13 @@ func isHosted(label string) bool {
 	return false
 }
 
-func missingError(missing []string) error {
+func missingError(missing []string, gitlab bool) error {
 	if len(missing) == 0 {
 		return nil
+	}
+	if gitlab {
+		return i18n.Errorf("queued jobs need tags that the runners do not have: %s. If the image suits these jobs, add the tags in the settings",
+			strings.Join(missing, ", "))
 	}
 	return i18n.Errorf("queued jobs need labels that the runners do not have: %s. If the image suits these jobs, add the labels in the settings",
 		strings.Join(missing, ", "))

@@ -1,5 +1,5 @@
 /dist/
-/github-runner-docker
+/runpier
 *.app/
 *.exe
 *.tar.xz

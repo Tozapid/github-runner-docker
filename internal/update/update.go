@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const repo = "Tozapid/github-runner-docker"
+const repo = "Tozapid/runpier"
 
 // RepoURL is the page of the project.
 const RepoURL = "https://github.com/" + repo
@@ -40,7 +40,7 @@ func latest(ctx context.Context, base string) (Release, error) {
 		return Release{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "github-runner-docker")
+	req.Header.Set("User-Agent", "runpier")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return Release{}, err

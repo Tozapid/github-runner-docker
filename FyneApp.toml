@@ -1,11 +1,11 @@
 [Details]
 Icon = "Icon.png"
-Name = "GitHub Runner Docker"
-ID = "com.tozapid.githubrunnerdocker"
+Name = "Runpier"
+ID = "com.tozapid.runpier"
 Version = "0.0.0"
 Build = 1
 
 [LinuxAndBSD]
-GenericName = "GitHub Actions runners"
+GenericName = "CI runners"
 Categories = ["Development"]
-Comment = "Runs GitHub Actions runners in containers"
+Comment = "Runs GitHub Actions and GitLab CI runners in containers"

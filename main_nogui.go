@@ -5,8 +5,8 @@ package main
 import (
 	"flag"
 
-	"github.com/tozapid/github-runner-docker/internal/build"
-	"github.com/tozapid/github-runner-docker/internal/tui"
+	"github.com/tozapid/runpier/internal/build"
+	"github.com/tozapid/runpier/internal/tui"
 )
 
 func interfaceFlags() func(build.Info) error {

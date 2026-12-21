@@ -15,73 +15,120 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/tozapid/github-runner-docker/internal/config"
-	"github.com/tozapid/github-runner-docker/internal/core"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/config"
+	"github.com/tozapid/runpier/internal/core"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // setting is a line of the settings. Every change is applied at once.
 type setting struct {
 	heading            string
 	title, value, hint string
+	always             bool // show the hint of a line that is not selected too
 	enter              func()
 	dockerfile         func() // writes a Dockerfile
 	remove             func()
 }
 
+// settings returns the lines of the open section, or the list of sections.
 func (u *ui) settings() []setting {
-	rows := u.accountRows()
-	for i, t := range u.Cfg.Targets {
-		rows = append(rows, u.targetRow(i, t))
-	}
-	rows = append(rows, setting{title: "+ " + i18n.T("Add a repository or an organization"), enter: func() {
-		u.editTarget(-1, config.Target{Warm: 1})
-	}})
-	if !slices.ContainsFunc(u.Cfg.Targets, func(t config.Target) bool { return t.Name == config.AllRepos }) {
-		rows = append(rows, setting{title: "+ " + core.AllReposTitle(), enter: func() {
-			u.editTarget(-1, config.Target{Name: config.AllRepos, Cold: 2})
-		}})
-	}
-	rows[len(u.accountRows())].heading = core.SectionTargets.Title()
-
-	section := core.SectionTargets
-	for _, f := range core.Fields() {
-		row := u.fieldRow(f)
-		if f.Section != section {
-			section = f.Section
-			row.heading = section.Title()
-			if section == core.SectionApp {
-				rows = append(rows, u.containerRows()...)
-			}
+	titles := core.SectionTitles()
+	if u.section == 0 {
+		rows := make([]setting, len(titles))
+		for i, t := range titles {
+			rows[i] = setting{title: t, enter: func() { u.section, u.cursor[core.PageSettings] = i+1, 0 }}
 		}
-		rows = append(rows, row)
+		for _, h := range []core.Host{core.GitHub, core.GitLab} {
+			rows[h].hint, rows[h].always = u.AccountText(h), true
+		}
+		return rows
 	}
-	return append(rows, setting{title: i18n.T("Check for updates"), value: i18n.F("Version %s", u.Version), enter: func() {
+	var rows []setting
+	section := core.Section(u.section - 1)
+	switch section {
+	case core.SectionGitHub:
+		image := u.imageRow()
+		image.heading = i18n.T("Common image")
+		rows = append(u.accountRows(core.GitHub), u.targetRows(core.GitHub)...)
+		return append(rows, image)
+	case core.SectionGitLab:
+		return append(u.accountRows(core.GitLab), u.targetRows(core.GitLab)...)
+	case core.SectionContainers:
+		rows = append(u.fieldRows(section, false), u.containerRows()...)
+	case core.SectionApp:
+		rows = append(u.fieldRows(section, false), u.updateRow())
+	}
+	rows[0].heading = titles[section]
+	return rows
+}
+
+// closeSection returns to the list of sections.
+func (u *ui) closeSection() {
+	if u.section > 0 {
+		u.cursor[core.PageSettings], u.section = u.section-1, 0
+	}
+}
+
+func (u *ui) fieldRows(s core.Section, signIn bool) []setting {
+	var rows []setting
+	for _, f := range core.Fields() {
+		if f.Section == s && f.SignIn == signIn {
+			rows = append(rows, u.fieldRow(f))
+		}
+	}
+	return rows
+}
+
+func (u *ui) updateRow() setting {
+	return setting{title: i18n.T("Check for updates"), value: i18n.F("Version %s", u.Version), enter: func() {
 		u.notice = i18n.T("Checking…")
 		u.background(func() func() {
 			text, r := u.CheckUpdate()
 			return func() { u.SetRelease(r); u.notice = text }
 		})
-	}})
+	}}
 }
 
-func (u *ui) accountRows() []setting {
-	heading := i18n.T("GitHub account")
+// targetRows are the targets of the service with what adds new ones.
+func (u *ui) targetRows(h core.Host) []setting {
 	var rows []setting
-	if u.Login == "" {
+	for i, t := range u.Cfg.Targets {
+		if core.HostOf(t.Name) == h {
+			rows = append(rows, u.targetRow(i, t))
+		}
+	}
+	rows = append(rows, setting{title: "+ " + h.TargetTexts().Add, enter: func() {
+		u.editTarget(-1, config.Target{Name: h.Prefix(), Warm: 1})
+	}})
+	if all := h.Prefix() + config.AllRepos; !slices.ContainsFunc(u.Cfg.Targets, func(t config.Target) bool { return t.Name == all }) {
+		rows = append(rows, setting{title: "+ " + core.AllTitle(h), enter: func() {
+			u.editTarget(-1, config.Target{Name: all, Warm: int(h), Cold: 2}) // warm only for GitLab
+		}})
+	}
+	rows[0].heading = i18n.T("Where to run")
+	return append(rows, u.fieldRows(core.Section(h), false)...)
+}
+
+func (u *ui) accountRows(h core.Host) []setting {
+	var rows []setting
+	switch a := u.Accounts[h]; {
+	case a.Login != "":
+	case h == core.GitLab:
+		rows = []setting{{title: i18n.T("Sign in with token"), enter: u.enterGitLabToken}}
+	default:
 		rows = []setting{
 			{title: i18n.T("Sign in with GitHub"), enter: u.device},
 			{title: i18n.T("Sign in with token"), enter: u.enterToken},
-			{title: i18n.T("Use gh CLI"), enter: func() { u.signIn(u.SignInGH) }},
+			{title: i18n.T("Use gh CLI"), enter: func() { u.signIn(core.GitHub, u.SignInGH) }},
 		}
 	}
-	if u.GH != nil {
+	if u.Accounts[h].SignedIn {
 		rows = append(rows, setting{title: i18n.T("Sign out"), enter: func() {
-			u.overlay = &confirm{title: i18n.T("Sign out"), question: u.Account(), yes: u.signOut}
+			u.overlay = &confirm{title: i18n.F("Sign out of %s", h), question: u.AccountText(h), yes: func() { u.signOut(h) }}
 		}})
 	}
-	rows[0].heading, rows[0].hint = heading, u.Account()
-	return rows
+	rows[0].heading, rows[0].hint, rows[0].always = i18n.F("%s account", h), u.AccountText(h), true
+	return append(rows, u.fieldRows(core.Section(h), true)...)
 }
 
 func (u *ui) fieldRow(f core.Field) setting {
@@ -116,24 +163,27 @@ func (u *ui) fieldRow(f core.Field) setting {
 	return row
 }
 
+func (u *ui) imageRow() setting {
+	return setting{title: i18n.T("Runner image"), value: u.imageTitle(u.Cfg.Image), hint: i18n.T("The environment in which jobs run"),
+		enter: func() {
+			form := newForm(i18n.T("Runner image"), imageHint(), func(v []string) error {
+				image, err := parseImage(v[0])
+				if err != nil {
+					return err
+				}
+				return u.setConfig(func(c *config.Config) error { c.Image = image; return nil })
+			})
+			form.add("", u.Cfg.Image, config.DefaultImage)
+			form.show(u)
+		},
+		dockerfile: func() {
+			u.writeDockerfile(core.CommonImage, u.Cfg.Image, func(c *config.Config, image string) { c.Image = image })
+		}}
+}
+
 // containerRows are the settings of containers that are not core.Fields.
 func (u *ui) containerRows() []setting {
 	return []setting{
-		{title: i18n.T("Runner image"), value: u.imageTitle(u.Cfg.Image), hint: i18n.T("The environment in which jobs run"),
-			enter: func() {
-				form := newForm(i18n.T("Runner image"), imageHint(), func(v []string) error {
-					image, err := parseImage(v[0])
-					if err != nil {
-						return err
-					}
-					return u.setConfig(func(c *config.Config) error { c.Image = image; return nil })
-				})
-				form.add("", u.Cfg.Image, config.DefaultImage)
-				form.show(u)
-			},
-			dockerfile: func() {
-				u.writeDockerfile(core.CommonImage, u.Cfg.Image, func(c *config.Config, image string) { c.Image = image })
-			}},
 		{title: i18n.T("Update images"), hint: i18n.T("Once a day. The button also installs the packages of a Dockerfile anew"), enter: func() {
 			u.Mgr.UpdateImages()
 		}},
@@ -154,13 +204,15 @@ func (u *ui) containerRows() []setting {
 }
 
 func (u *ui) targetRow(i int, t config.Target) setting {
-	image := i18n.T("Common image")
+	image := core.CommonImageTitle(t.Name)
 	if t.Image != "" {
 		image = u.imageTitle(t.Image)
 	}
-	title, value := t.Name, fmt.Sprintf("%s %d · %s %d", i18n.T("Warm"), t.Warm, i18n.T("Cold"), t.Cold)
+	title, value := core.EnteredName(t.Name), fmt.Sprintf("%s %d · %s %d", i18n.T("Warm"), t.Warm, i18n.T("Cold"), t.Cold)
 	if t.Name == config.AllRepos {
-		title, value = core.AllReposTitle(), fmt.Sprintf("%s %d", i18n.T("Cold"), t.Cold)
+		title, value = core.TargetTitle(t.Name), fmt.Sprintf("%s %d", i18n.T("Cold"), t.Cold)
+	} else if config.IsAll(t.Name) {
+		title = core.TargetTitle(t.Name)
 	}
 	if len(t.Labels) > 0 {
 		value += " · " + strings.Join(t.Labels, ", ")
@@ -185,18 +237,23 @@ func (u *ui) targetRow(i int, t config.Target) setting {
 
 // editTarget changes the target with the index i, or adds a new one if i < 0.
 func (u *ui) editTarget(i int, t config.Target) {
-	all := t.Name == config.AllRepos
-	title := t.Name
+	all := config.IsAll(t.Name)
+	host := core.HostOf(t.Name)
+	texts := host.TargetTexts()
+	title := core.EnteredName(t.Name)
 	if all {
-		title = core.AllReposTitle()
+		title = core.TargetTitle(t.Name)
 	} else if i < 0 {
-		title = i18n.T("Add a repository or an organization")
+		title = texts.Add
 	}
-	f := newForm(title, imageHint()+"\n\n"+core.TargetsHint(), func(v []string) error {
+	f := newForm(title, imageHint()+"\n\n"+texts.Hint, func(v []string) error {
 		if all {
-			v = append([]string{config.AllRepos, "0"}, v...)
+			v = append([]string{t.Name}, v...)
 		}
-		n, err := core.NewTarget(v[0], v[1], v[2], v[3])
+		if t.Name == config.AllRepos {
+			v = slices.Insert(v, 1, "0")
+		}
+		n, err := host.NewTarget(v[0], v[1], v[2], v[3])
 		if err != nil {
 			return err
 		}
@@ -213,12 +270,14 @@ func (u *ui) editTarget(i int, t config.Target) {
 		})
 	})
 	if !all {
-		f.add(i18n.T("Repository"), t.Name, i18n.T("owner/repo or organization"))
+		f.add(texts.Name, core.EnteredName(t.Name), texts.Example)
+	}
+	if t.Name != config.AllRepos {
 		f.add(i18n.T("Warm"), strconv.Itoa(t.Warm), "0")
 	}
 	f.add(i18n.T("Cold"), strconv.Itoa(t.Cold), "0")
-	f.add(i18n.T("Labels"), strings.Join(t.Labels, ", "), "gpu, build")
-	f.add(i18n.T("Image"), t.Image, i18n.T("Common image"))
+	f.add(texts.Labels, strings.Join(t.Labels, ", "), "gpu, build")
+	f.add(i18n.T("Image"), t.Image, core.CommonImageTitle(t.Name))
 	f.show(u)
 }
 
@@ -293,9 +352,9 @@ func editor(file string) *exec.Cmd {
 func (u *ui) writeDockerfile(target, image string, apply func(c *config.Config, image string)) {
 	before, isDraft := u.drafts[target]
 	if !isDraft {
-		before = core.DockerfileTemplate(image)
+		before = core.DockerfileTemplate(target, image)
 	}
-	dir, err := os.MkdirTemp("", "github-runner-docker")
+	dir, err := os.MkdirTemp("", "runpier")
 	if err != nil {
 		u.showError(err)
 		return
@@ -341,14 +400,28 @@ func (u *ui) dockerfileWritten(target, before, after string, isDraft bool, err e
 
 func (u *ui) enterToken() {
 	f := newForm(i18n.T("Sign in with token"), "", func(v []string) error {
-		u.signIn(func() (core.Session, error) { return u.SignInToken(v[0]) })
+		u.signIn(core.GitHub, func() (core.Session, error) { return u.SignInToken(v[0]) })
 		return nil
 	})
 	f.add("Personal access token", "", "").EchoMode = textinput.EchoPassword
 	f.show(u)
 }
 
-func (u *ui) signIn(get func() (core.Session, error)) {
+func (u *ui) enterGitLabToken() {
+	hint := ""
+	if page, err := core.GitLabTokenURL(u.Cfg.GitLabURL); err == nil {
+		hint = i18n.F("Create a token with the scope “api” at %s", page)
+	}
+	f := newForm(i18n.F("Sign in to %s", core.GitLab), hint, func(v []string) error {
+		u.signIn(core.GitLab, func() (core.Session, error) { return u.SignInGitLab(v[0], strings.TrimSpace(v[1])) })
+		return nil
+	})
+	f.add(i18n.T("Address"), u.Cfg.GitLabURL, config.GitLabURL)
+	f.add("Personal access token", "", "").EchoMode = textinput.EchoPassword
+	f.show(u)
+}
+
+func (u *ui) signIn(h core.Host, get func() (core.Session, error)) {
 	u.notice = i18n.T("Checking…")
 	u.background(func() func() {
 		s, err := get()
@@ -361,7 +434,7 @@ func (u *ui) signIn(get func() (core.Session, error)) {
 				u.showError(err)
 				return
 			}
-			u.notice = u.Account()
+			u.notice = u.AccountText(h)
 		}
 	})
 }
@@ -384,7 +457,7 @@ func (u *ui) device() {
 				u.showError(err)
 				return
 			}
-			t := newText(i18n.T("Sign in to GitHub"), i18n.F("Enter this code at %s", code.VerificationURI)+"\n\n"+code.UserCode,
+			t := newText(i18n.F("Sign in to %s", core.GitHub), i18n.F("Enter this code at %s", code.VerificationURI)+"\n\n"+code.UserCode,
 				func() { u.open(code.VerificationURI) })
 			t.onEsc = cancel
 			u.overlay = t
@@ -402,19 +475,20 @@ func (u *ui) device() {
 						u.showError(err)
 						return
 					}
-					u.signIn(func() (core.Session, error) { return u.SignInToken(token) })
+					u.signIn(core.GitHub, func() (core.Session, error) { return u.SignInToken(token) })
 				}
 			})
 		}
 	})
 }
 
-func (u *ui) signOut() {
-	if err := u.Forget(); err != nil {
+func (u *ui) signOut(h core.Host) {
+	address := u.Cfg.GitLabURL
+	if err := u.Forget(h); err != nil {
 		u.showError(err)
 	}
 	u.background(func() func() {
-		err := u.SignOut()
+		err := u.SignOut(h, address)
 		return func() {
 			if err != nil {
 				u.showError(err)
@@ -429,6 +503,8 @@ func (u *ui) settingsKey(k string) {
 	switch {
 	case (k == "enter" || k == "space") && row.enter != nil:
 		row.enter()
+	case k == "esc" || k == "backspace":
+		u.closeSection()
 	case k == "e" && row.dockerfile != nil:
 		row.dockerfile()
 	case (k == "d" || k == "delete") && row.remove != nil:
@@ -439,7 +515,10 @@ func (u *ui) settingsKey(k string) {
 func (u *ui) settingsKeys() []string {
 	rows := u.settings()
 	row := rows[min(u.cursor[core.PageSettings], len(rows)-1)]
-	keys := []string{"enter " + i18n.T("Change")}
+	if u.section == 0 {
+		return []string{"enter " + i18n.T("Open")}
+	}
+	keys := []string{"enter " + i18n.T("Change"), "esc " + i18n.T("Back")}
 	if row.dockerfile != nil {
 		keys = append(keys, "e "+i18n.T("Write a Dockerfile"))
 	}
@@ -459,7 +538,7 @@ func (u *ui) settingsView(width, height int) string {
 		if r.value != "" {
 			items[i].title += "  " + r.value
 		}
-		if i == *c || i == 0 { // the state of the account is always shown
+		if i == *c || r.always {
 			items[i].text = r.hint
 		}
 	}

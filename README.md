@@ -1,6 +1,34 @@
-# GitHub Runner Docker
+<p align="center">
+  <img src="assets/icon.svg" width="128" height="128" alt="Runpier">
+</p>
 
-An application for macOS, Windows and Linux that runs self-hosted GitHub Actions runners in containers. It is controlled from a window and a status bar icon. The interface is native (Go and [Fyne](https://fyne.io)), without a browser or a local web server. It also works [in the terminal](#terminal).
+<h1 align="center">Runpier</h1>
+
+<p align="center">
+  <b>Self-hosted GitHub Actions and GitLab CI runners in containers on your own computer.</b><br>
+  A native app for the menu bar, or a single binary for the terminal.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Tozapid/runpier/actions/workflows/build.yml"><img src="https://github.com/Tozapid/runpier/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/Tozapid/runpier/releases/latest"><img src="https://img.shields.io/github/v/release/Tozapid/runpier" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Tozapid/runpier" alt="License"></a>
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue" alt="Platforms">
+  <img src="https://img.shields.io/github/go-mod/go-version/Tozapid/runpier" alt="Go">
+</p>
+
+<p align="center">
+  <a href="#installation">Installation</a> ·
+  <a href="#gitlab">GitLab</a> ·
+  <a href="#terminal">Terminal</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+```sh
+brew tap tozapid/runpier https://github.com/Tozapid/runpier
+brew install --cask runpier   # window and menu bar icon
+brew install runpier          # terminal
+```
 
 ![Runners](docs/runners.png)
 
@@ -11,11 +39,18 @@ An application for macOS, Windows and Linux that runs self-hosted GitHub Actions
 
 ![Statistics](docs/statistics.png)
 
+![GitLab settings](docs/settings.png)
+
 </details>
 
-- Each job runs in a new container, which is removed afterwards.
-- Runners are registered in a repository (`owner/repo`), in an organization (`my-org`), or in all your repositories.
-- Workflow runs and jobs are shown with their status, and a notification arrives when a run finishes. The log of a finished job opens in the application, and runs can be cancelled or started again.
+Runpier is an application for macOS, Windows and Linux. The interface is native (Go and [Fyne](https://fyne.io)), without a browser or a local web server, and it also works [in the terminal](#terminal).
+
+- Each job runs in a new container, which is removed afterwards. Runners open no ports, and a runner is removed with its job when somebody connects to its container from the computer ([details](#limitations-and-security)).
+- **GitHub Actions**: runners for a repository (`owner/repo`), an organization (`my-org`), or all your repositories.
+- **[GitLab CI](#gitlab)**, gitlab.com or your own instance: runners for a project, a group, or shared runners for the whole GitLab, with tags.
+- Warm runners wait for jobs all the time; cold runners start only when jobs are queued.
+- Runners are named after the computer, so it is clear in GitHub and GitLab where a job ran.
+- Workflow runs and pipelines are shown with their status, and a notification arrives when a run finishes. The log of a finished job opens in the application, and runs can be cancelled or started again.
 - Container engines: Docker, Podman or nerdctl.
 - Light and dark themes. On macOS 26 and later the side bar is the system Liquid Glass, on earlier versions it is a translucent material.
 - Languages: English, Russian, Ukrainian, German, Spanish and French. The application uses the system language; there is no setting for it.
@@ -25,26 +60,26 @@ An application for macOS, Windows and Linux that runs self-hosted GitHub Actions
 ### Homebrew
 
 ```sh
-brew tap tozapid/github-runner-docker https://github.com/Tozapid/github-runner-docker
-brew trust tozapid/github-runner-docker # Homebrew 7 and later
+brew tap tozapid/runpier https://github.com/Tozapid/runpier
+brew trust tozapid/runpier # Homebrew 7 and later
 ```
 
 Then install one of the two builds:
 
 | Command | Interface | Systems |
 | --- | --- | --- |
-| `brew install --cask github-runner-docker` | Window and status bar icon | macOS, Linux with a desktop |
-| `brew install github-runner-docker` | [Terminal](#terminal) | macOS, Linux |
+| `brew install --cask runpier` | Window and status bar icon | macOS, Linux with a desktop |
+| `brew install runpier` | [Terminal](#terminal) | macOS, Linux |
 
-To update, run `brew upgrade --cask github-runner-docker` or `brew upgrade --formula github-runner-docker`. The application is not notarized by Apple, so the cask removes the quarantine flag from it.
+To update, run `brew upgrade --cask runpier` or `brew upgrade --formula runpier`. The application is not notarized by Apple, so the cask removes the quarantine flag from it.
 
-On Linux both install the command `github-runner-docker`, so choose one of them. The window needs OpenGL, which a desktop usually has; on a server use the terminal. The cask adds the application to the menu of the desktop.
+On Linux both install the command `runpier`, so choose one of them. The window needs OpenGL, which a desktop usually has; on a server use the terminal. The cask adds the application to the menu of the desktop.
 
 ### Manual
 
-Download the archive from [Releases](https://github.com/Tozapid/github-runner-docker/releases).
+Download the archive from [Releases](https://github.com/Tozapid/runpier/releases).
 
-- **macOS** (Apple Silicon and Intel): move the application to Applications. The build is not notarized, so remove the quarantine flag: `xattr -dr com.apple.quarantine "/Applications/GitHub Runner Docker.app"`.
+- **macOS** (Apple Silicon and Intel): move the application to Applications. The build is not notarized, so remove the quarantine flag: `xattr -dr com.apple.quarantine "/Applications/Runpier.app"`.
 - **Windows**: unpack and run the `.exe`. SmartScreen may warn about an unknown publisher.
 - **Linux**: unpack and run `make user-install`. OpenGL and a Secret Service (GNOME Keyring, KWallet) are required. GNOME needs the AppIndicator extension to show the icon. Without the icon, launch the application again to open its window.
 
@@ -52,10 +87,10 @@ The application checks for new versions at launch and once a day. It only tells 
 
 ## Terminal
 
-The build from `brew install github-runner-docker`, and the archives with `tui` in their names, work only in the terminal. They are a single file without graphics libraries, which suits a server over SSH:
+The build from `brew install runpier`, and the archives with `tui` in their names, work only in the terminal. They are a single file without graphics libraries, which suits a server over SSH:
 
 ```sh
-github-runner-docker
+runpier
 ```
 
 On macOS and Linux the build with the window can do the same with the option `--tui`.
@@ -71,6 +106,8 @@ What differs from the window: there is no status bar icon and no opening at logi
 | With GitHub | Client ID of an [OAuth App](https://github.com/settings/developers) with Device Flow enabled |
 | With a token | Classic: `repo`, and `admin:org` for organizations. Fine-grained: Actions — read and write, Administration — write; for organizations also Self-hosted runners — write |
 | `gh` CLI | A completed `gh auth login`. For organizations: `gh auth refresh -s admin:org` |
+
+For GitLab, enter the address, which is `https://gitlab.com` by default, and a personal access token with the scope `api`. **Create a token** opens the right page.
 
 An entered token is kept in the system password store, not in the settings file. With `gh` no token is stored: the application asks `gh` for it each time, and `gh` renews expiring tokens itself.
 
@@ -89,6 +126,17 @@ This mode serves every repository that you own. GitHub has no runners for a whol
 - A repository on its own line uses its own settings. This way it can have warm runners.
 - Public repositories are not included by default, and archived ones are skipped.
 - Each poll reads the 20 most recently pushed repositories, all that have unfinished runs, and 20 of the others in turn. With more than 40 repositories, a job in one that was not updated for long may wait for several polls.
+
+### GitLab
+
+GitLab has its own section of the settings, with the account and the list of projects. Enter a project as `group/project`, or a `group` to serve all its projects. A pasted address of a project works too. **Whole GitLab** adds shared (instance) runners, which serve every project where shared runners are allowed; they are listed in **Admin → Runners**. It needs the token of an administrator, so it does not work on gitlab.com. It can have warm runners too; the queue is read from all projects at once. Warm and cold runners, the cache and the limits are the same as for GitHub, and both can be used at the same time.
+
+- A runner is [GitLab Runner](https://docs.gitlab.com/runner/) with the Docker executor. It takes one job, runs it in containers with the image and the services from `.gitlab-ci.yml`, and is removed. Jobs without an image use `alpine:latest`, or the image entered in the line of the project.
+- A runner takes jobs without tags and jobs whose tags it has. Enter the tags in the column **Tags**.
+- To keep jobs from going to the runners of GitLab itself, turn off instance runners in the CI/CD settings of the project.
+- According to the documentation of GitLab, the token must belong to an Owner of the project or the group.
+- Only the Docker engine is supported. The container of the runner controls Docker on this computer; jobs do not, unless **Docker access** is on.
+- **Cache** keeps what `cache:` in `.gitlab-ci.yml` stores.
 
 ### Labels
 
@@ -135,15 +183,16 @@ While jobs are running, the computer does not go to sleep because of inactivity.
 
 - **Public repositories.** A pull request from a fork can run foreign code on your computer. Require approval for all external contributors in the Actions settings, or do not use such repositories.
 - **Docker access** for jobs is off. It is needed for `docker build`, `container:` and `services:`, but gives a job full control over Docker. It may not be enough for `container:` and `services:`, because paths inside the runner container differ from those of the host.
-- **Access from this computer.** Runners open no ports and connect only to GitHub. With **Protect runners from this computer**, which is on by default, a runner is removed together with its job when somebody connects to its container (`docker exec`, `cp`, `attach`, `export`, `commit`), and a notification tells about it. This works only with Docker and while the application is open.
+- **Access from this computer.** Runners open no ports and connect only to GitHub. With **Protect runners from this computer**, which is on by default, a runner is removed together with its job when somebody connects to its container (`docker exec`, `cp`, `attach`, `export`, `commit`), and a notification tells about it. The containers of a GitLab job are protected in the same way, except from `attach`, which GitLab Runner uses itself. GitLab may show an interrupted job as running until its timeout. This works only with Docker and while the application is open.
 
   It is an alarm, not a wall. A short command can read something before the runner is removed, and whoever administers the computer can read the memory and the disk of containers without these commands. For secrets that the users of the computer must not get, use a separate machine or the runners of GitHub, and prefer short-lived credentials (OIDC) to permanent keys.
 - Containers are Linux only: jobs for macOS and Windows do not run.
-- For an organization, the queue is read in the 30 most recently pushed repositories.
+- Runners are named after the computer, such as `my-mac-1a2b3c4d5e`, both in GitHub and GitLab and for their containers.
+- For an organization or a GitLab group, the queue is read in the 30 most recently pushed repositories.
 
 ## Files
 
-The settings (`config.json`), the statistics (`stats.json`) and the log (`app.log`) are in `~/Library/Application Support/github-runner-docker` on macOS, `~/.config/github-runner-docker` on Linux, and `%AppData%\github-runner-docker` on Windows.
+The settings (`config.json`), the statistics (`stats.json`) and the log (`app.log`) are in `~/Library/Application Support/runpier` on macOS, `~/.config/runpier` on Linux, and `%AppData%\runpier` on Windows.
 
 ## Development
 

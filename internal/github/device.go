@@ -9,7 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/forge"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 // DeviceCode is shown to the user, who enters it on VerificationURI.
@@ -38,7 +39,7 @@ func (d DeviceFlow) post(ctx context.Context, path string, form url.Values, out 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", forge.UserAgent)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		return err

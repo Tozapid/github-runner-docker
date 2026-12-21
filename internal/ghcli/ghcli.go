@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tozapid/github-runner-docker/internal/engine"
-	"github.com/tozapid/github-runner-docker/internal/i18n"
+	"github.com/tozapid/runpier/internal/engine"
+	"github.com/tozapid/runpier/internal/i18n"
 )
 
 const maxAge = 5 * time.Minute

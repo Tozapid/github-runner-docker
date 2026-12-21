@@ -13,8 +13,8 @@ import (
 
 // Access is somebody's connection to a runner container on this computer.
 type Access struct {
-	Container
-	How string // the command, such as "docker exec sh"
+	Container        // of the runner, also if it was a container of its job
+	How       string // the command, such as "docker exec sh"
 }
 
 // accessBy are the events of reading a container or working in it.
@@ -40,6 +40,13 @@ func (e dockerEvent) access() (Access, bool) {
 	l := e.Actor.Attributes
 	id, _ := strconv.ParseInt(l[labelID], 10, 64)
 	a := Access{Container: Container{ID: e.Actor.ID, Name: l["name"], Target: l[labelTarget], RunnerID: id}}
+	job := l[labelJob]
+	if l[labelManaged] == "" && job == "" {
+		return a, false // not ours
+	}
+	if job != "" {
+		a.Name = job
+	}
 	if command, ok := strings.CutPrefix(e.Action, "exec_create: "); ok {
 		// The same command of somebody else could only send data to the runner.
 		if command == "/bin/bash -c "+sendScript {
@@ -52,6 +59,9 @@ func (e dockerEvent) access() (Access, bool) {
 		return a, true
 	}
 	by, ok := accessBy[e.Action]
+	if job != "" && by == "attach" {
+		return a, false // this is how GitLab Runner talks to the containers of a job
+	}
 	a.How = "docker " + by
 	return a, ok
 }
@@ -64,7 +74,7 @@ func (c *CLI) Watch(ctx context.Context, since time.Time, found func(Access)) er
 		return errors.ErrUnsupported
 	}
 	cmd := Command(ctx, c.path, "events", "--since", strconv.FormatInt(since.Unix(), 10),
-		"--filter", "type=container", "--filter", "label="+labelManaged+"=1", "--format", "{{json .}}")
+		"--filter", "type=container", "--format", "{{json .}}")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
