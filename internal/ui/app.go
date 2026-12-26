@@ -74,6 +74,7 @@ func Run(version, clientID string, icon []byte, hidden bool) error {
 		if !hidden {
 			u.ensureGlass()
 		}
+		watchDock(u.Show)
 		u.Start()
 		if err := errors.Join(u.Warnings...); err != nil {
 			dialog.ShowError(err, u.win)
