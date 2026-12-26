@@ -1,11 +1,11 @@
 cask "runpier" do
   arch arm: "arm64", intel: "amd64"
 
-  version "0.5.0"
-  sha256 arm:          "f063f4224f09f68189267d55ecb08322acdb42e95a1d9da26b4710f96ce3e196",
-         x86_64:       "f063f4224f09f68189267d55ecb08322acdb42e95a1d9da26b4710f96ce3e196",
-         arm64_linux:  "88af7ce0e299b3caf3f8c6201fe8faa0243c8a0813667dc663ec1ed1350bbd3c",
-         x86_64_linux: "760226307e7ea85a55cece8d20687f503d17b262ff08885176e59acccf924d54"
+  version "0.5.1"
+  sha256 arm:          "a1e52f814322879b8c0b09294815c206de79b48c9cb0a0c089be1a1300e58de2",
+         x86_64:       "a1e52f814322879b8c0b09294815c206de79b48c9cb0a0c089be1a1300e58de2",
+         arm64_linux:  "add08350e92387e6d52f390e14e9ebe45cdcaaa2995d7e8f82564fb13e720569",
+         x86_64_linux: "5144bc12eb12e7f350d58c985a8af409d838e9021ea50d01c911ee1f6c12ca0e"
 
   on_macos do
     url "https://github.com/Tozapid/runpier/releases/download/v#{version}/runpier-v#{version}-macos-universal.zip"
